@@ -4,7 +4,67 @@ import { mkdtemp, mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promis
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { nextVersion, planVersion, publishInstaller } from './release.mjs';
+import { developerIdentity, nextVersion, notarizeInstaller, planVersion, privateBuildFlags, publishInstaller } from './release.mjs';
+
+test('release builds remap local paths and preserve existing Rust flags', () => {
+  assert.deepEqual(privateBuildFlags({ RUSTFLAGS: '-C debuginfo=0' }, '/Users/example'), {
+    RUSTFLAGS: '-C debuginfo=0 --remap-path-prefix=/Users/example=/builder',
+  });
+  assert.deepEqual(privateBuildFlags({ CARGO_ENCODED_RUSTFLAGS: '-C\x1fdebuginfo=0' }, '/Users/Example User'), {
+    CARGO_ENCODED_RUSTFLAGS: '-C\x1fdebuginfo=0\x1f--remap-path-prefix=/Users/Example User=/builder',
+  });
+});
+
+test('notarized builds require an unambiguous Developer ID Application identity', () => {
+  const first = 'Developer ID Application: Example (123ABC456D)';
+  const list = `1) A "${first}"\n2) B "Apple Development: Example (123ABC456D)"`;
+  const two = `${list}\n3) C "Developer ID Application: Other (789ABC123D)"`;
+  const expected = { name: first, team: '123ABC456D' };
+  assert.deepEqual(developerIdentity(list), expected);
+  assert.deepEqual(developerIdentity(two, first), expected);
+  assert.throws(() => developerIdentity(two), /Choose one/);
+  assert.throws(() => developerIdentity('0 valid identities found'), /Choose one/);
+  assert.throws(() => developerIdentity(list, '-'), /Choose one/);
+  assert.throws(() => developerIdentity(list, 'Developer ID Application: Other (789ABC123D)'), /Choose one/);
+});
+
+const artifacts = { app: 'hey db.app', dmg: 'hey db.dmg', team: '123ABC456D', profile: 'test-notary' };
+
+test('notarization checks the app and DMG before submitting, then verifies the ticket and Gatekeeper', async () => {
+  const calls = [];
+  await notarizeInstaller(async (command, args) => {
+    calls.push([command, ...args]);
+    if (args[1] === 'submit') return JSON.stringify({ status: 'Accepted', id: 'test' });
+  }, artifacts);
+  assert.deepEqual(calls.map(call => call[0]), ['codesign', 'codesign', 'xcrun', 'xcrun', 'xcrun', 'codesign', 'spctl', 'spctl']);
+  assert.ok(calls[0].some(arg => arg.includes(artifacts.team)));
+  assert.equal(calls[0].at(-1), artifacts.app);
+  assert.equal(calls[1].at(-1), artifacts.dmg);
+  assert.deepEqual(calls[2], ['xcrun', 'notarytool', 'submit', artifacts.dmg, '--keychain-profile', artifacts.profile, '--wait', '--output-format', 'json']);
+  assert.deepEqual(calls[3], ['xcrun', 'stapler', 'staple', artifacts.dmg]);
+  assert.deepEqual(calls[4], ['xcrun', 'stapler', 'validate', artifacts.dmg]);
+  assert.equal(calls[6].at(-1), artifacts.dmg);
+  assert.equal(calls[7].at(-1), artifacts.app);
+});
+
+test('invalid signatures, rejected submissions and failed verification stop the release', async () => {
+  const rejected = [];
+  await assert.rejects(notarizeInstaller(async (command, args) => {
+    rejected.push(command);
+    if (args[1] === 'submit') return JSON.stringify({ status: 'Invalid', id: 'test' });
+  }, artifacts), /Invalid/);
+  assert.deepEqual(rejected, ['codesign', 'codesign', 'xcrun']);
+  for (const failed of ['codesign', 'validate', 'spctl']) {
+    const calls = [];
+    await assert.rejects(notarizeInstaller(async (command, args) => {
+      calls.push(command);
+      if (command === failed || args[1] === failed) throw new Error('check failed');
+      if (args[1] === 'submit') return JSON.stringify({ status: 'Accepted', id: 'test' });
+    }, artifacts), /check failed/);
+    if (failed === 'codesign') assert.deepEqual(calls, ['codesign']);
+    if (failed === 'validate') assert.ok(!calls.includes('spctl'));
+  }
+});
 
 async function fixture(t) {
   const directory = await mkdtemp(join(tmpdir(), 'heydb-release-test-'));

@@ -1281,3 +1281,97 @@ async fn server_notices_and_warnings_attach_to_their_statements() {
     );
     db.disconnect(&p.id).await.unwrap();
 }
+
+#[tokio::test]
+#[ignore = "requires isolated PostgreSQL; use npm run test:database"]
+async fn normal_run_cannot_write_even_on_a_writable_connection() {
+    let (db, p, external) = setup().await;
+    let sql = "SELECT 1; DELETE FROM fixture.products";
+    assert!(db
+        .script_with_access(&p.id, sql, "blocked", false)
+        .await
+        .unwrap_err()
+        .contains("No statements ran"));
+    external.batch_execute("CREATE FUNCTION fixture.remove_rows() RETURNS void LANGUAGE sql AS $$ DELETE FROM fixture.products $$").await.unwrap();
+    let attempt = db
+        .script_with_access(&p.id, "SELECT fixture.remove_rows()", "indirect", false)
+        .await
+        .unwrap();
+    assert!(attempt.error.unwrap().contains("read-only"));
+    let data = db
+        .script_with_access(&p.id, QUERY, "read", false)
+        .await
+        .unwrap();
+    let result = data.result.unwrap();
+    assert_eq!(result.rows.len(), 3);
+    assert!(result.columns[1].editable);
+    assert!(data.refresh_sql.is_some());
+    let approved = db
+        .script_with_access(
+            &p.id,
+            "UPDATE fixture.products SET stock=2 WHERE id=1001",
+            "reviewed",
+            true,
+        )
+        .await
+        .unwrap();
+    assert_eq!(approved.result.unwrap().affected_rows, 1);
+    assert!(approved.refresh_sql.is_none());
+}
+
+#[tokio::test]
+#[ignore = "requires isolated PostgreSQL; use npm run test:database"]
+async fn editing_and_refresh_respect_transaction_context() {
+    let (db, p, _) = setup().await;
+    for (sql, refresh, writes) in [
+        (format!("BEGIN READ ONLY; {QUERY}; COMMIT"), true, false),
+        (
+            format!("BEGIN; SET LOCAL search_path = fixture; {QUERY}; COMMIT"),
+            false,
+            false,
+        ),
+        (format!("{QUERY} FOR UPDATE"), false, true),
+    ] {
+        let data = db
+            .script_with_access(&p.id, &sql, "context", writes)
+            .await
+            .unwrap();
+        assert!(data.error.is_none(), "{:?}", data.error);
+        assert_eq!(data.refresh_sql.is_some(), refresh);
+        assert!(data.result.unwrap().columns.iter().all(|c| !c.editable));
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires isolated PostgreSQL; use npm run test:database"]
+async fn server_read_only_defaults_are_respected_for_queries_and_editing() {
+    let (db, p, _) = setup().await;
+    // Set only this disposable session's default, leaving other test sessions unchanged.
+    db.query(
+        &p.id,
+        "SELECT set_config('default_transaction_read_only','on',false)",
+        "set-default",
+    )
+    .await
+    .unwrap();
+    let data = db
+        .script_with_access(&p.id, QUERY, "read-default", false)
+        .await
+        .unwrap();
+    let result = data.result.unwrap();
+    assert!(result
+        .read_only_reason
+        .unwrap()
+        .contains("defaults to read-only"));
+    assert!(result.columns.iter().all(|c| !c.editable));
+    let attempt = db
+        .script_with_access(
+            &p.id,
+            "UPDATE fixture.products SET stock=1 WHERE id=1001",
+            "approved",
+            true,
+        )
+        .await
+        .unwrap();
+    assert!(attempt.error.unwrap().contains("read-only"));
+}

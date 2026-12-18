@@ -1,7 +1,7 @@
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { copyFile, mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises';
-import { arch, platform } from 'node:os';
+import { arch, homedir, platform } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -9,6 +9,44 @@ const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const installerName = 'hey-db-macos-arm64.dmg';
 const target = 'aarch64-apple-darwin';
 export const versionFiles = ['package.json', 'package-lock.json', 'src-tauri/tauri.conf.json', 'src-tauri/Cargo.toml', 'src-tauri/Cargo.lock'];
+
+// Keep local source paths out of Rust panic messages embedded in public binaries.
+export function privateBuildFlags(env, home) {
+  const remap = `--remap-path-prefix=${home}=/builder`;
+  if (env.CARGO_ENCODED_RUSTFLAGS !== undefined || /\s/.test(home)) {
+    const flags = env.CARGO_ENCODED_RUSTFLAGS ?? (env.RUSTFLAGS ?? '').trim().split(/\s+/).join('\x1f');
+    return { CARGO_ENCODED_RUSTFLAGS: [flags, remap].filter(Boolean).join('\x1f') };
+  }
+  return { RUSTFLAGS: [env.RUSTFLAGS, remap].filter(Boolean).join(' ') };
+}
+
+// Keep signing keys in Keychain. Never silently pick a different team or
+// fall back to an ad-hoc signature when preparing a notarized download.
+export function developerIdentity(list, requested) {
+  const identities = [...list.matchAll(/"(Developer ID Application: [^"\n]+ \(([A-Z0-9]{10})\))"/g)]
+    .filter(match => !requested || match[1] === requested);
+  if (identities.length !== 1) {
+    throw new Error('Choose one valid Developer ID Application certificate using APPLE_SIGNING_IDENTITY. Check security find-identity -v -p codesigning.');
+  }
+  return { name: identities[0][1], team: identities[0][2] };
+}
+
+export async function notarizeInstaller(run, { app, dmg, team, profile }) {
+  const requirement = `anchor apple generic and certificate leaf[subject.OU] = "${team}" and certificate leaf[field.1.2.840.113635.100.6.1.13] exists`;
+  const verify = path => run('codesign', ['--verify', '--strict', '--deep', `-R=${requirement}`, path]);
+  await verify(app);
+  await verify(dmg);
+  // Apple notarizes the enclosed app when it processes the signed disk image.
+  const output = await run('xcrun', ['notarytool', 'submit', dmg, '--keychain-profile', profile, '--wait', '--output-format', 'json'], {}, true);
+  const { status, id } = JSON.parse(output);
+  if (status !== 'Accepted') throw new Error(`Apple notarization returned ${status} for submission ${id}. Check the notarytool log before retrying.`);
+  console.log(`Apple accepted submission ${id}.`);
+  await run('xcrun', ['stapler', 'staple', dmg]);
+  await run('xcrun', ['stapler', 'validate', dmg]);
+  await verify(dmg);
+  await run('spctl', ['--assess', '--type', 'open', '--context', 'context:primary-signature', '--verbose=4', dmg]);
+  await run('spctl', ['--assess', '--type', 'execute', '--verbose=4', app]);
+}
 
 function versionParts(value) {
   if (!/^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.test(value)) throw new Error('Use a stable version such as 0.1.2 (no v prefix).');
@@ -87,10 +125,12 @@ export async function publishInstaller(source, downloads) {
 
 async function release(args) {
   if (args.length === 1 && ['--help', '-h'].includes(args[0])) {
-    console.log('Usage: npm run release -- [0.1.2]\nWithout a version, increments the patch number. The current version can be rebuilt.\nBuilds locally, updates downloads/hey-db-macos-arm64.dmg and SHA256SUMS.\nDoes not stage, commit, tag, push, or publish anything.');
+    console.log('Usage: npm run release -- [--notarize] [0.1.2]\nWithout a version, increments the patch number. The current version can be rebuilt.\n--notarize signs with Developer ID and submits the DMG to Apple using the hey-db-notarization Keychain profile.\nUpdates downloads/hey-db-macos-arm64.dmg and SHA256SUMS locally. No Git or website publishing.');
     return;
   }
-  if (args.length > 1) throw new Error('Usage: npm run release -- [0.1.2]');
+  const notarize = args.includes('--notarize');
+  args = args.filter(arg => arg !== '--notarize');
+  if (args.length > 1) throw new Error('Usage: npm run release -- [--notarize] [0.1.2]');
   if (platform() !== 'darwin' || arch() !== 'arm64') throw new Error('Run this release script using native Node.js on an Apple Silicon Mac.');
   const [nodeMajor, nodeMinor] = process.versions.node.split('.').map(Number);
   if (nodeMajor < 22 || (nodeMajor === 22 && nodeMinor < 12)) throw new Error('Node.js 22.12 or newer is required.');
@@ -136,6 +176,14 @@ async function release(args) {
   try {
     plan = await planVersion(root, args[0]);
     await run('xcode-select', ['-p']);
+    const profile = process.env.HEY_DB_NOTARY_PROFILE || 'hey-db-notarization';
+    const signing = notarize ? developerIdentity(
+      await run('security', ['find-identity', '-v', '-p', 'codesigning'], {}, true),
+      process.env.APPLE_SIGNING_IDENTITY,
+    ) : null;
+    if (signing) {
+      await run('xcrun', ['notarytool', 'history', '--keychain-profile', profile, '--output-format', 'json'], {}, true);
+    }
     await run('cargo', ['--version']);
     await run('rustup', ['component', 'add', 'rustfmt', 'clippy']);
     console.log(`\nPreparing hey db ${plan.version}. The existing download stays in place until all checks pass.`);
@@ -153,7 +201,8 @@ async function release(args) {
     // Remove the exact old build output so a stale installer cannot be published.
     await rm(dmg, { force: true });
     await run('npm', ['run', 'tauri', '--', 'build', '--target', target, '--bundles', 'app,dmg', '--ci', '--', '--locked'], {
-      CI: 'true', APPLE_SIGNING_IDENTITY: process.env.APPLE_SIGNING_IDENTITY || '-',
+      ...privateBuildFlags(process.env, homedir()),
+      CI: 'true', APPLE_SIGNING_IDENTITY: signing?.name || process.env.APPLE_SIGNING_IDENTITY || '-',
       CARGO_TARGET_DIR: join(root, 'src-tauri', 'target'),
     });
     const builtVersion = await run('/usr/libexec/PlistBuddy', ['-c', 'Print:CFBundleShortVersionString', join(app, 'Contents', 'Info.plist')], {}, true);
@@ -162,6 +211,7 @@ async function release(args) {
     if (architecture !== 'arm64') throw new Error(`Built app architecture is ${architecture}, expected arm64.`);
     await run('codesign', ['--verify', '--deep', '--strict', app]);
     await run('hdiutil', ['verify', dmg]);
+    if (signing) await notarizeInstaller(run, { app, dmg, team: signing.team, profile });
     if (interrupted) throw new Error('Release interrupted.');
     await publishInstaller(dmg, join(root, 'downloads'));
     complete = true;

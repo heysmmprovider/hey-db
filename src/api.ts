@@ -1,5 +1,5 @@
 import { invoke, isTauri } from '@tauri-apps/api/core';
-import type { CellEdit, PlannedUpdate, Profile, QueryResult, ScriptResult, TableDetails, TableInfo } from './types';
+import type { CellEdit, PlannedUpdate, Profile, QueryResult, RunPlan, ScriptResult, TableDetails, TableInfo } from './types';
 import { DEFAULT_SQL, quoteIdentifier } from './data';
 export const desktop = isTauri();
 export const DEMO_ID = 'demo';
@@ -19,8 +19,13 @@ export const api = {
   disconnect: (connectionId: string) => connectionId === DEMO_ID ? Promise.resolve() : invoke<void>('disconnect', { connectionId }),
   tables: (connectionId: string) => connectionId === DEMO_ID ? Promise.resolve<TableInfo[]>([{ oid: 1, schema: 'public', name: 'products', kind: 'r', columns: demoColumns.map(c => c.name), visible: true }]) : invoke<TableInfo[]>('list_tables', { connectionId }),
   details: (connectionId: string, oid: number) => connectionId === DEMO_ID ? Promise.resolve<TableDetails>({ columns: demoColumns.map(c => ({ name: c.name, dataType: c.dataType === 'int4' ? 'integer' : 'text', nullable: false, defaultValue: c.name === 'stock' ? '0' : null, primaryKey: c.primaryKey })), indexes: [{ name: 'products_pkey', definition: 'CREATE UNIQUE INDEX products_pkey ON public.products USING btree (id)' }] }) : invoke<TableDetails>('table_details', { connectionId, oid }),
-  query: async (connectionId: string, sql: string, operationId: string): Promise<ScriptResult> => {
-    if (connectionId !== DEMO_ID) return invoke<ScriptResult>('run_query', { connectionId, sql, operationId });
+  plan: async (connectionId: string, sql: string, cursor: number | null): Promise<RunPlan> => {
+    if (connectionId !== DEMO_ID) return invoke<RunPlan>('plan_run', { sql, cursor });
+    // The sample data only accepts the fixed queries below, never arbitrary SQL.
+    return { sql, count: 1, writes: false, warning: null };
+  },
+  query: async (connectionId: string, sql: string, operationId: string, allowWrites = false): Promise<ScriptResult> => {
+    if (connectionId !== DEMO_ID) return invoke<ScriptResult>('run_query', { connectionId, sql, operationId, allowWrites });
     const normalized = sql.trim().replace(/;$/, '').replace(/\s+/g, ' ').toLowerCase();
     const accepted = [DEFAULT_SQL, 'SELECT * FROM "public"."products" LIMIT 1000;', 'SELECT * FROM "public"."products" ORDER BY "id" LIMIT 1000;'].map(s => s.trim().replace(/;$/, '').replace(/\s+/g, ' ').toLowerCase());
     if (!accepted.includes(normalized)) throw new Error('The demo supports its sample query only. Connect to PostgreSQL to run your own SQL.');

@@ -4,6 +4,7 @@ export type QueryResult = { id: string; columns: ResultColumn[]; rows: (string |
 export type ServerMessage = { severity: string; message: string; detail: string | null; hint: string | null };
 export type StatementOutcome = { number: number; command: string; affectedRows: number; returnedRows: number; elapsedMs: number; committed: boolean; messages: ServerMessage[] };
 export type ScriptResult = { statements: StatementOutcome[]; totalStatements: number; result: QueryResult | null; refreshSql: string | null; error: string | null };
+export type RunPlan = { sql: string; count: number; writes: boolean; warning: string | null };
 export type CellEdit = { row: number; column: number; value: string | null };
 export type PlannedUpdate = { sql: string; parameters: (string | null)[]; row: number };
 export type TableInfo = { oid: number; schema: string; name: string; kind: string; columns: string[]; visible: boolean };

@@ -1,6 +1,7 @@
 pub mod db;
 pub mod edits;
 pub mod model;
+mod run_plan;
 mod storage;
 
 use model::*;
@@ -8,6 +9,7 @@ use tauri::State;
 
 #[tauri::command]
 async fn connect(
+    app: tauri::AppHandle,
     state: State<'_, db::Database>,
     profile: Profile,
     password: Option<String>,
@@ -16,7 +18,7 @@ async fn connect(
     let secret = if let Some(value) = password {
         value
     } else if profile.remember_password {
-        storage::password(&profile.id)?
+        storage::password(&app, &profile)?
     } else {
         String::new()
     };
@@ -32,8 +34,11 @@ async fn run_query(
     connection_id: String,
     sql: String,
     operation_id: String,
+    allow_writes: bool,
 ) -> Result<ScriptResult, String> {
-    state.script(&connection_id, &sql, &operation_id).await
+    state
+        .script_with_access(&connection_id, &sql, &operation_id, allow_writes)
+        .await
 }
 #[tauri::command]
 async fn cancel_query(
@@ -87,6 +92,7 @@ pub fn run() {
             connect,
             disconnect,
             run_query,
+            run_plan::plan_run,
             cancel_query,
             list_tables,
             table_details,

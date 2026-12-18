@@ -12,6 +12,8 @@ src-tauri/gen/
 *.key
 *.p12
 *.pfx
+*.p8
+*.certSigningRequest
 coverage/
 .local/
 test-results/

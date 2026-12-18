@@ -42,3 +42,13 @@ export function exportData(result: QueryResult, format: ExportFormat): { text: s
   };
   return { text: [result.columns.map(c => field(c.name)).join('\t'), ...result.rows.map(row => row.map(field).join('\t'))].join('\r\n'), mime: 'text/tab-separated-values;charset=utf-8' };
 }
+
+// Preserve source row numbers so editing a filtered grid targets the same snapshot.
+export function matchingRows(rows: QueryResult['rows'], filter: string) {
+  const needle = filter.trim().toLowerCase();
+  const matches: number[] = [];
+  rows.forEach((row, i) => {
+    if (!needle || row.some(value => (value ?? 'NULL').toLowerCase().includes(needle))) matches.push(i);
+  });
+  return matches;
+}

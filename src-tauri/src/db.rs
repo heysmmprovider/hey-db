@@ -116,12 +116,14 @@ async fn start_transaction<'a>(
             "This connection is in read-only mode; BEGIN READ WRITE is not allowed.".into(),
         );
     }
-    let tx = client
-        .build_transaction()
-        .read_only(read_only)
-        .start()
-        .await
-        .map_err(error)?;
+    // Preserve PostgreSQL's role/database defaults on writable profiles.
+    let builder = client.build_transaction();
+    let builder = if read_only {
+        builder.read_only(true)
+    } else {
+        builder
+    };
+    let tx = builder.start().await.map_err(error)?;
     if !modes.is_empty() {
         // These modes are parser enums, not interpolated SQL text. Let PostgreSQL
         // validate them before any statement in this transaction executes.
@@ -308,7 +310,24 @@ impl Database {
         sql: &str,
         operation: &str,
     ) -> Result<ScriptResult, String> {
+        self.script_with_access(id, sql, operation, true).await
+    }
+
+    pub async fn script_with_access(
+        &self,
+        id: &str,
+        sql: &str,
+        operation: &str,
+        allow_writes: bool,
+    ) -> Result<ScriptResult, String> {
         let statements = edits::parse_script(sql)?;
+        if !allow_writes
+            && statements
+                .iter()
+                .any(|(_, stmt)| crate::run_plan::needs_write_access(stmt))
+        {
+            return Err("Review the SQL before running changes. No statements ran.".into());
+        }
         let session = self.session(id).await?;
         let mut client = session
             .client
@@ -362,9 +381,9 @@ impl Database {
                     return Err("Query canceled.".into());
                 }
                 let start = Instant::now();
-                let tx =
-                    start_transaction(&mut client, session.profile.read_only, &statements[index].1)
-                        .await?;
+                let tx = start_transaction(&mut client, session.profile.read_only || !allow_writes, &statements[index].1).await?;
+                let explicit_read_only = matches!(statements[index].1.ast(), Some(Statement::StartTransaction { modes, .. })
+                    if modes.contains(&TransactionMode::AccessMode(TransactionAccessMode::ReadOnly)));
                 if explicit {
                     script.statements.push(statement_outcome(
                         number,
@@ -380,14 +399,16 @@ impl Database {
                     index..end + 1
                 };
                 let run = async {
+                    let mut has_local_settings = false;
                     for i in body {
                         number = i + 1;
                         if canceled.load(Ordering::SeqCst) {
                             return Err("Query canceled.".to_owned());
                         }
                         let (source, ast) = &statements[i];
+                        has_local_settings |= matches!(ast.ast(), Some(Statement::Set(_)));
                         let result =
-                            Self::execute_statement(&session, &tx, source, ast, &token).await?;
+                            Self::execute_statement(&session, &tx, source, ast, &token, explicit_read_only || has_local_settings).await?;
                         // The driver forwards a notice before it routes the
                         // statement's completion, so everything received by now
                         // was raised by this statement or by the preceding BEGIN.
@@ -400,7 +421,7 @@ impl Database {
                         ));
                         // COMMIT must preserve the final data result. Refresh may
                         // rerun that query, but never the preceding transaction.
-                        script.refresh_sql = edits::can_refresh(ast).then(|| (*source).to_owned());
+                        script.refresh_sql = (!has_local_settings && edits::can_refresh(ast) && !crate::run_plan::needs_write_access(ast)).then(|| (*source).to_owned());
                         limited = result.truncated;
                         script.result = Some(result);
                         if limited {
@@ -504,6 +525,7 @@ impl Database {
         sql: &str,
         ast: &ParsedStatement,
         token: &CancelToken,
+        restricted_result: bool,
     ) -> Result<QueryResult, String> {
         let is_select = matches!(ast.ast(), Some(Statement::Query(_)));
         let start = Instant::now();
@@ -520,6 +542,16 @@ impl Database {
             .collect();
         let (mut target, mut reason) = if session.profile.read_only {
             (None, Some("This connection is in read-only mode.".into()))
+        } else if restricted_result {
+            (None, Some("Results from READ ONLY or SET LOCAL blocks cannot be edited outside the transaction.".into()))
+        } else if matches!(ast.ast(), Some(Statement::Query(q)) if !q.locks.is_empty()) {
+            (
+                None,
+                Some(
+                    "A locking query cannot be refreshed or edited after its transaction ends."
+                        .into(),
+                ),
+            )
         } else if !edits::is_plain_select(ast) {
             (None,Some("Only direct columns from a single table can be edited. Joins, expressions, aggregates and CTEs are read-only.".into()))
         } else {
@@ -600,7 +632,7 @@ impl Database {
             table: target.as_ref().map(edits::qualified),
         };
         let mut snapshots = session.snapshots.lock().await;
-        // Only the most recent result can be edited; the UI keeps one active result.
+        // Other tabs retain display-only copies after this snapshot is replaced.
         snapshots.clear();
         snapshots.push_back(Snapshot {
             result: result.clone(),
@@ -713,13 +745,31 @@ async fn target_for(
     {
         return Err("Some columns are expressions or come from different tables.".into());
     }
-    let relation=tx.query_one("SELECT n.nspname,c.relname,c.relkind::text,EXISTS(SELECT 1 FROM pg_inherits WHERE inhrelid=c.oid OR inhparent=c.oid) FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE c.oid=$1",&[&oid]).await.map_err(error)?;
+    let relation = tx
+        .query_one(
+            "SELECT n.nspname, c.relname, c.relkind::text,
+                EXISTS(SELECT 1 FROM pg_inherits WHERE inhrelid=c.oid OR inhparent=c.oid),
+                pg_catalog.current_setting('default_transaction_read_only')::bool
+           FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE c.oid=$1",
+            &[&oid],
+        )
+        .await
+        .map_err(error)?;
+    if relation.get::<_, bool>(4) {
+        return Err("PostgreSQL defaults to read-only transactions for this connection.".into());
+    }
     if relation.get::<_, String>(2) != "r" || relation.get::<_, bool>(3) {
         return Err(
             "Views and inherited or partitioned tables are read-only in this version.".into(),
         );
     }
-    let attrs=tx.query("SELECT a.attnum,a.attname,a.atttypid,a.attgenerated::text,a.attidentity::text,EXISTS(SELECT 1 FROM pg_index i WHERE i.indrelid=a.attrelid AND i.indisprimary AND a.attnum=ANY(i.indkey)) FROM pg_attribute a WHERE a.attrelid=$1 AND a.attnum>0 AND NOT a.attisdropped",&[&oid]).await.map_err(error)?;
+    let attrs = tx.query(
+        "SELECT a.attnum, a.attname, a.atttypid, a.attgenerated::text, a.attidentity::text,
+                EXISTS(SELECT 1 FROM pg_index i WHERE i.indrelid=a.attrelid AND i.indisprimary AND a.attnum=ANY(i.indkey)),
+                pg_catalog.has_column_privilege(a.attrelid, a.attnum, 'UPDATE')
+           FROM pg_attribute a WHERE a.attrelid=$1 AND a.attnum>0 AND NOT a.attisdropped",
+        &[&oid],
+    ).await.map_err(error)?;
     let keys: Vec<i16> = attrs
         .iter()
         .filter(|r| r.get::<_, bool>(5))
@@ -748,9 +798,13 @@ async fn target_for(
             type_oid: attr.get(2),
             key,
             editable: !key
+                && attr.get::<_, bool>(6)
                 && attr.get::<_, String>(3).is_empty()
                 && attr.get::<_, String>(4).is_empty(),
         });
+    }
+    if !sources.iter().any(|column| column.editable) {
+        return Err("No editable columns. Select a non-key column with UPDATE permission.".into());
     }
     Ok(Target {
         oid,

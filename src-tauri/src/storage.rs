@@ -43,8 +43,25 @@ fn write(app: &tauri::AppHandle, profiles: &[Profile]) -> Result<(), String> {
     }
     fs::rename(temp, file).map_err(|_| "Cannot finish saving connections.".into())
 }
-pub fn password(id: &str) -> Result<String, String> {
-    keyring::Entry::new(SERVICE, id)
+fn check_destination(profiles: &[Profile], target: &Profile) -> Result<(), String> {
+    if profiles.iter().any(|saved| {
+        saved.id == target.id
+            && saved.remember_password
+            && saved.host == target.host
+            && saved.port == target.port
+            && saved.username == target.username
+            && saved.database == target.database
+            && saved.tls == target.tls
+    }) {
+        Ok(())
+    } else {
+        Err("Enter the password again for this connection.".into())
+    }
+}
+pub fn password(app: &tauri::AppHandle, profile: &Profile) -> Result<String, String> {
+    let _guard = STORAGE_LOCK.lock().map_err(|_| "Settings are busy.")?;
+    check_destination(&read(app)?, profile)?;
+    keyring::Entry::new(SERVICE, &profile.id)
         .map_err(|_| "Credential storage is unavailable.")?
         .get_password()
         .map_err(|_| "The saved password is unavailable. Enter it again to connect.".into())
@@ -64,6 +81,9 @@ pub fn save_profile(
     profile.validate()?;
     let mut profiles = read(&app)?;
     if profile.remember_password {
+        if password.is_none() {
+            check_destination(&profiles, &profile)?;
+        }
         if let Some(secret) = password {
             let entry = keyring::Entry::new(SERVICE, &profile.id)
                 .map_err(|_| "Credential storage is unavailable.")?;
@@ -103,4 +123,56 @@ pub fn delete_profile(app: tauri::AppHandle, id: String) -> Result<(), String> {
     }
     profiles.retain(|p| p.id != id);
     write(&app, &profiles)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn credentials_are_bound_to_the_saved_destination() {
+        let saved = Profile {
+            id: uuid::Uuid::new_v4().to_string(),
+            name: "Original".into(),
+            host: "localhost".into(),
+            username: "reader".into(),
+            port: 5432,
+            database: "store".into(),
+            tls: "verify-full".into(),
+            read_only: true,
+            remember_password: true,
+        };
+        let profiles = std::slice::from_ref(&saved);
+        let mut target = saved.clone();
+        target.name = "Renamed".into();
+        target.read_only = false;
+        assert!(check_destination(profiles, &target).is_ok());
+        for target in [
+            Profile {
+                host: "elsewhere".into(),
+                ..saved.clone()
+            },
+            Profile {
+                port: 6543,
+                ..saved.clone()
+            },
+            Profile {
+                database: "other".into(),
+                ..saved.clone()
+            },
+            Profile {
+                username: "other".into(),
+                ..saved.clone()
+            },
+            Profile {
+                tls: "disable".into(),
+                ..saved.clone()
+            },
+            Profile {
+                id: uuid::Uuid::new_v4().to_string(),
+                ..saved.clone()
+            },
+        ] {
+            assert!(check_destination(profiles, &target).is_err());
+        }
+    }
 }
