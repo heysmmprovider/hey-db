@@ -42,6 +42,39 @@ const QUERY: &str =
 
 #[tokio::test]
 #[ignore = "requires isolated PostgreSQL; use npm run test:database"]
+async fn unverified_tls_requires_encryption_and_supports_cancellation() {
+    let (db, mut p, external) = setup().await;
+    let password = std::env::var("HEY_DB_TEST_PASSWORD").unwrap();
+    let ssl = "SELECT ssl FROM pg_stat_ssl WHERE pid = pg_backend_pid()";
+    let plain = db.query(&p.id, ssl, "plain").await.unwrap();
+    assert_eq!(plain.rows[0][0].as_deref(), Some("f"));
+    db.disconnect(&p.id).await.unwrap();
+
+    p.tls = "verify-full".into();
+    assert!(db.connect(p.clone(), password.clone()).await.is_err());
+    p.tls = "require".into();
+    db.connect(p.clone(), password).await.unwrap();
+    let encrypted = db.query(&p.id, ssl, "encrypted").await.unwrap();
+    assert_eq!(encrypted.rows[0][0].as_deref(), Some("t"));
+
+    let (query, cancel) = tokio::join!(db.query(&p.id, "SELECT pg_sleep(15)", "slow"), async {
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        db.cancel(&p.id, "slow").await
+    });
+    cancel.unwrap();
+    assert!(query.unwrap_err().contains("canceled"));
+    let limited = db
+        .query(&p.id, "SELECT generate_series(1, 2000)", "limit")
+        .await
+        .unwrap();
+    assert!(limited.truncated);
+    db.disconnect(&p.id).await.unwrap();
+    assert!(db.tables(&p.id).await.is_err());
+    assert_eq!(external.query(QUERY, &[]).await.unwrap().len(), 3);
+}
+
+#[tokio::test]
+#[ignore = "requires isolated PostgreSQL; use npm run test:database"]
 async fn real_postgresql_workflow() {
     let (db, p, external) = setup().await;
     let result = db.query(&p.id, QUERY, "select").await.unwrap();

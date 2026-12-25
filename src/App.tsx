@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { AlertTriangle, Copy, LockOpen, Monitor, SearchX, ShieldAlert, ArrowDownToLine, ArrowRight, CheckCheck, ChevronDown, ChevronRight, CircleHelp, Database, FileCode2, KeyRound, LayoutPanelLeft, LoaderCircle, LockKeyhole, Moon, Play, Plug, Plus, RefreshCw, Search, Settings2, ShieldCheck, Square, Sun, Table2, Undo2, X } from 'lucide-react';
+import { AlertTriangle, Copy, LockOpen, Monitor, SearchX, ShieldAlert, ArrowDownToLine, ArrowRight, CheckCheck, ChevronDown, ChevronRight, CircleHelp, Database, FileCode2, KeyRound, LayoutPanelLeft, LoaderCircle, LockKeyhole, Moon, Play, Plug, Plus, RefreshCw, Search, Settings2, ShieldCheck, Square, Sun, Table2, Trash2, Undo2, X } from 'lucide-react';
 import type { ReactNode } from 'react';
 import { api, DEMO_ID, demoProfile, desktop } from './api';
 import { DEFAULT_SQL, stageEdit, exportData, type ExportFormat } from './data';
@@ -11,6 +11,8 @@ import ResultGrid from './ResultGrid';
 import { version as appVersion } from '../package.json';
 
 const message = (error: unknown) => error instanceof Error ? error.message : String(error);
+const hasDraft = (tab: Tab) => tab.sql !== tab.original && !!tab.sql.trim();
+const tlsStatus = { 'verify-full': 'Verified TLS', require: 'Unverified TLS', disable: 'No TLS' };
 type TabCache = { result: QueryResult; details: TableDetails | null; table: TableInfo | null; refreshSql: string; execution: ScriptResult | null };
 
 function Dialog({ title, onClose, children, wide = false, busy = false }: { title: string; onClose: () => void; children: ReactNode; wide?: boolean; busy?: boolean }) {
@@ -21,9 +23,19 @@ function Dialog({ title, onClose, children, wide = false, busy = false }: { titl
   </dialog>;
 }
 
-function ConnectionDialog({ existing, onClose, onConnect }: { existing?: Profile; onClose: () => void; onConnect: (profile: Profile, password: string | undefined) => Promise<void> }) {
+type ConnectionDialogProps = {
+  existing?: Profile;
+  hasUnsavedChanges: boolean;
+  pendingEdits: boolean;
+  onClose: () => void;
+  onConnect: (profile: Profile, password: string | undefined) => Promise<void>;
+  onDelete: (id: string) => Promise<void>;
+};
+
+function ConnectionDialog({ existing, hasUnsavedChanges, pendingEdits, onClose, onConnect, onDelete }: ConnectionDialogProps) {
   const [profile, setProfile] = useState<Profile>(existing ?? { id: crypto.randomUUID(), name: '', host: 'localhost', port: 5432, database: 'postgres', username: '', tls: 'verify-full', readOnly: true, rememberPassword: false });
   const [password, setPassword] = useState(''); const [touched, setTouched] = useState(false); const [busy, setBusy] = useState(false); const [error, setError] = useState('');
+  const [confirmDelete, setConfirmDelete] = useState(false);
   const changedTarget = existing && !sameDestination(existing, profile);
   const canReuse = existing?.rememberPassword && profile.rememberPassword && !changedTarget;
   const field = (key: keyof Profile, value: string | number | boolean) => {
@@ -31,15 +43,47 @@ function ConnectionDialog({ existing, onClose, onConnect }: { existing?: Profile
     if (!sameDestination(profile, next) && password) { setPassword(''); setTouched(false); }
     setProfile(next);
   };
+  const submit = async (action: () => Promise<void>) => {
+    setBusy(true); setError('');
+    try { await action(); onClose(); }
+    catch (err) { setError(message(err)); }
+    finally { setBusy(false); }
+  };
+  if (existing && confirmDelete) {
+    const cancel = () => { setError(''); setConfirmDelete(false); };
+    return <Dialog key="delete" title="Delete saved connection?" onClose={cancel} busy={busy}>
+      <div className="dialog-copy delete-copy">
+        <p>This closes the tabs for <strong>{existing.name}</strong> and removes the connection{existing.rememberPassword && ' and its saved password'} from this computer. The PostgreSQL database and its data will stay intact.</p>
+        <code>{existing.username}@{existing.host}:{existing.port}/{existing.database} · {tlsStatus[existing.tls]}</code>
+        {hasUnsavedChanges && <p className="risk-note"><AlertTriangle size={17} />Unsaved SQL drafts and pending cell edits for this connection will be lost.</p>}
+      </div>
+      {error && <div className="form-error" role="alert">{error}</div>}
+      <div className="dialog-footer">
+        <button className="secondary-button" disabled={busy} onClick={cancel}>Cancel</button>
+        <button className="danger-button" disabled={busy} onClick={() => void submit(() => onDelete(existing.id))}>
+          {busy ? <LoaderCircle size={15} className="spin" /> : <Trash2 size={15} />}{busy ? 'Deleting…' : 'Delete connection'}
+        </button>
+      </div>
+    </Dialog>;
+  }
   return <Dialog title={existing ? 'Connection settings' : 'New connection'} onClose={onClose} busy={busy}>
     <div className="connection-intro"><span className="database-badge"><Database size={23} /></span><div><strong>PostgreSQL</strong><p>A direct connection from your computer.</p></div></div>
-    <form onSubmit={async e => { e.preventDefault(); setBusy(true); setError(''); try { await onConnect({ ...profile, id: changedTarget ? crypto.randomUUID() : profile.id, name: profile.name.trim() || profile.database }, canReuse && !touched ? undefined : password); onClose(); } catch (err) { setError(message(err)); } finally { setBusy(false); } }}>
+    <form onSubmit={e => {
+      e.preventDefault();
+      if (pendingEdits) return;
+      void submit(() => onConnect({ ...profile, id: changedTarget ? crypto.randomUUID() : profile.id, name: profile.name.trim() || profile.database }, canReuse && !touched ? undefined : password));
+    }}>
       <fieldset disabled={busy}>
         <label>Connection name<input autoCorrect="off" autoCapitalize="none" spellCheck={false} autoFocus placeholder="e.g. Local development" value={profile.name} onChange={e => field('name', e.target.value)} /></label>
         <div className="form-row host-row"><label>Host<input autoCorrect="off" autoCapitalize="none" spellCheck={false} required value={profile.host} onChange={e => field('host', e.target.value)} /></label><label>Port<input autoCorrect="off" autoCapitalize="none" spellCheck={false} required type="number" min="1" max="65535" value={profile.port} onChange={e => field('port', Number(e.target.value))} /></label></div>
         <label>Database<input autoCorrect="off" autoCapitalize="none" spellCheck={false} required value={profile.database} onChange={e => field('database', e.target.value)} /></label>
         <div className="form-row"><label>Username<input autoCorrect="off" autoCapitalize="none" spellCheck={false} required placeholder="Database user" value={profile.username} onChange={e => field('username', e.target.value)} autoComplete="off" /></label><label>Password<input autoCorrect="off" autoCapitalize="none" spellCheck={false} type="password" required={!!(!canReuse && existing?.rememberPassword)} value={password} placeholder={canReuse ? 'Use saved password' : 'Password'} onChange={e => { setTouched(true); setPassword(e.target.value); }} autoComplete="off" /></label></div>
-        <label>Transport security<select value={profile.tls} onChange={e => field('tls', e.target.value)}><option value="verify-full">TLS · Verify certificate and hostname</option><option value="disable">No TLS · Unencrypted</option></select></label>
+        <label className="transport-security">Transport security<select value={profile.tls} onChange={e => field('tls', e.target.value)}>
+          <option value="verify-full">TLS · Verify certificate and hostname</option>
+          <option value="require">TLS · Skip certificate verification</option>
+          <option value="disable">No TLS · Unencrypted</option>
+        </select></label>
+        {profile.tls === 'require' && <p className="target-note">Traffic is encrypted, but the server’s identity is unverified. Only use this on a trusted network.</p>}
         {profile.tls === 'disable' && <p className="target-note">No encryption or server verification. Use only for trusted local development.</p>}
         <label className="check-label"><input autoCorrect="off" autoCapitalize="none" spellCheck={false} type="checkbox" checked={profile.rememberPassword} onChange={e => field('rememberPassword', e.target.checked)} />Remember password in the system keychain</label>
         <label className={`access-choice ${profile.readOnly ? 'protected' : 'writable'}`}>
@@ -48,10 +92,16 @@ function ConnectionDialog({ existing, onClose, onConnect }: { existing?: Profile
           <input type="checkbox" checked={profile.readOnly} onChange={e => field('readOnly', e.target.checked)} />
         </label>
         {changedTarget && <p className="target-note">This destination will be saved as a new connection to keep existing tabs on their original database.{existing.rememberPassword && ' Enter its password again.'}</p>}
+        {pendingEdits && <p className="target-note">Apply or discard your pending cell edits before connecting.</p>}
       </fieldset>
       {error && <div className="form-error" role="alert">{error}</div>}
       {!desktop && <div className="form-error">Real connections are available in the desktop app. Use the demo in this browser preview.</div>}
-      <div className="dialog-footer"><span><ShieldCheck size={13} /> Stored only on this computer</span><button className="primary-button" disabled={busy || !desktop} type="submit">{busy ? <LoaderCircle size={15} className="spin" /> : <Plug size={15} />}{busy ? 'Connecting…' : 'Connect & save'}</button></div>
+      <div className="dialog-footer">
+        {existing
+          ? <button type="button" className="danger-button" disabled={busy} onClick={() => { setError(''); setConfirmDelete(true); }}><Trash2 size={15} />Delete connection</button>
+          : <span><ShieldCheck size={13} /> Stored only on this computer</span>}
+        <button className="primary-button" disabled={busy || !desktop || pendingEdits} type="submit">{busy ? <LoaderCircle size={15} className="spin" /> : <Plug size={15} />}{busy ? 'Connecting…' : 'Connect & save'}</button>
+      </div>
     </form>
   </Dialog>;
 }
@@ -104,7 +154,7 @@ export default function App() {
   useEffect(() => { localStorage.setItem('heydb.editorHeight', String(editorHeight)); }, [editorHeight]);
   const locked = busy || applying || refreshing || planning;
   const currentTab = tabs.find(t => t.id === tabId);
-  const drafts = tabs.filter(t => t.sql !== t.original && t.sql.trim()).length;
+  const drafts = tabs.filter(hasDraft).length;
   useEffect(() => { api.profiles().then(setProfiles).catch(err => setError(message(err))); }, []);
   useEffect(() => { document.documentElement.dataset.theme = appearance; document.documentElement.style.colorScheme = appearance === 'system' ? 'light dark' : appearance; localStorage.setItem('heydb.appearance', appearance); }, [appearance]);
   useEffect(() => { const fn = (e: BeforeUnloadEvent) => { if (edits.length || drafts) { e.preventDefault(); e.returnValue = ''; } }; window.addEventListener('beforeunload', fn); return () => window.removeEventListener('beforeunload', fn); }, [edits.length, drafts]);
@@ -144,13 +194,13 @@ export default function App() {
   };
   const profileFor = (id: string) => id === DEMO_ID ? demoProfile : profiles.find(p => p.id === id);
   const blank = (profile: Profile) => createTab(profile.id, 'Query ' + nextNumber.current++);
-  const openTab = (tab: Tab, profile: Profile, fresh = false) => {
+  const openTab = (tab: Tab, profile: Profile, { fresh = false, closingCurrent = false } = {}) => {
     if (profile.id !== tab.profileId) return;
     setActive(profile);
     setExpanded(current => new Set(current).add(profile.id));
     if (tab.id === tabId && !fresh) return;
     const cache = tabCache.current;
-    if (currentTab && result && currentTab.id !== tab.id && (!fresh || currentTab.profileId !== profile.id)) {
+    if (!closingCurrent && currentTab && result && currentTab.id !== tab.id && (!fresh || currentTab.profileId !== profile.id)) {
       cache.set(currentTab.id, { result, details, table: selectedTable, refreshSql: lastSql.current, execution });
       if (cache.size > 5) cache.delete(cache.keys().next().value!);
     }
@@ -170,20 +220,38 @@ export default function App() {
   };
   const selectDatabase = (profile: Profile, fresh = false) => {
     const tab = currentTab?.profileId === profile.id ? currentTab : tabs.find(t => t.profileId === profile.id);
-    openTab(tab ?? blank(profile), profile, fresh);
+    openTab(tab ?? blank(profile), profile, { fresh });
   };
-  const closeTab = (tab: Tab) => {
-    const index = tabs.findIndex(t => t.id === tab.id);
-    const rest = tabs.filter(t => t.id !== tab.id);
-    if (tabId === tab.id) {
-      const next = rest[index] ?? rest[index - 1];
-      if (next) openTab(next, profileFor(next.profileId)!);
+  const closeTabs = (removed: Tab[]) => {
+    const ids = new Set(removed.map(tab => tab.id));
+    const rest = tabs.filter(t => !ids.has(t.id));
+    if (ids.has(tabId)) {
+      const index = tabs.findIndex(t => t.id === tabId);
+      const next = tabs.slice(index + 1).find(t => !ids.has(t.id)) ?? rest.at(-1);
+      if (next) openTab(next, profileFor(next.profileId)!, { closingCurrent: true });
       else { setActive(null); setTabId(''); resetResult(); }
     }
-    tabCache.current.delete(tab.id);
-    editor.current?.forget(tab.id);
+    for (const id of ids) {
+      tabCache.current.delete(id);
+      editor.current?.forget(id);
+    }
     setTabs(rest);
     setClosing(null);
+  };
+  const deleteConnection = async (id: string) => {
+    if (inFlight.current) throw new Error('Wait for the current operation to finish.');
+    inFlight.current = true;
+    try {
+      await api.deleteProfile(id);
+      closeTabs(tabs.filter(tab => tab.profileId === id));
+      sessions.current.delete(id);
+      setConnected(new Set(sessions.current));
+      latestResults.current.delete(id);
+      setTableCache(cache => { const next = { ...cache }; delete next[id]; return next; });
+      setExpanded(current => { const next = new Set(current); next.delete(id); return next; });
+      setCollapsed(current => new Set([...current].filter(key => !key.startsWith(id + ':'))));
+      setProfiles(current => current.filter(p => p.id !== id));
+    } finally { inFlight.current = false; }
   };
   const run = async (sql: string, profile = active, ignoreEdits = false, table?: TableInfo, allowWrites = false) => {
     if (!profile || inFlight.current || !sql.trim()) return false;
@@ -370,7 +438,7 @@ export default function App() {
                 <button className="icon-button" aria-label={`${open ? 'Collapse' : 'Expand'} ${profile.name}`} aria-expanded={open} disabled={!!needle} onClick={() => setExpanded(current => { const next = new Set(current); open ? next.delete(profile.id) : next.add(profile.id); return next; })}>{open ? <ChevronDown size={13} /> : <ChevronRight size={13} />}</button>
                 <button className="database-name" disabled={locked} onClick={() => connectSaved(profile)} title={`${profile.database} · ${profile.host}`}><Database size={14} /><span>{profile.name}</span></button>
                 <button className="icon-button" disabled={locked} aria-label={`Refresh ${profile.name}`} title="Connect and refresh tables" onClick={() => connectSaved(profile)}><RefreshCw size={12} /></button>
-                {profile.id !== DEMO_ID && <button className="icon-button" disabled={locked} aria-label={`Connection settings for ${profile.name}`} title="Connection settings" onClick={() => guard(() => setConnectionDialog({ existing: profile }))}><Settings2 size={12} /></button>}
+                {profile.id !== DEMO_ID && <button className="icon-button" disabled={locked} aria-label={`Connection settings for ${profile.name}`} title="Connection settings" onClick={() => setConnectionDialog({ existing: profile })}><Settings2 size={12} /></button>}
               </div>
               {open && <div className="database-schemas">{schemas.map(schema => {
                 const key = `${profile.id}:${schema}`;
@@ -413,7 +481,7 @@ export default function App() {
           <div className="tabbar">
             <div className="tabs" ref={tabStrip}>{tabs.map(tab => {
               const profile = profileFor(tab.profileId)!;
-              const changed = tab.sql !== tab.original && !!tab.sql.trim();
+              const changed = hasDraft(tab);
               return <div key={tab.id} className={`query-tab ${tab.id === tabId ? 'active' : ''}`}>
                 <button className="tab-target" disabled={locked} aria-pressed={tab.id === tabId} title={`${profile.name} · ${tab.name}${changed ? ' · Edited draft' : ''}`}
                   onClick={() => { if (tab.id !== tabId) guard(() => openTab(tab, profile)); }}>
@@ -422,7 +490,7 @@ export default function App() {
                 </button>
                 <button className="icon-button tab-close" disabled={locked} aria-label={`Close ${tab.name}`} title="Close tab"
                   onClick={() => {
-                    const close = () => changed ? setClosing(tab) : closeTab(tab);
+                    const close = () => changed ? setClosing(tab) : closeTabs([tab]);
                     if (tab.id === tabId) guard(close); else close();
                   }}><X size={13} /></button>
               </div>;
@@ -434,7 +502,7 @@ export default function App() {
               <Database size={14} /><strong>{active.database}</strong>{!demo && <span className="host-label">{active.host}</span>}
               {demo ? <span className="access-badge demo">Sample data</span> :
                 <button className={`access-badge ${active.readOnly ? 'protected' : 'writable'}`} disabled={locked} title="Review connection settings"
-                  onClick={() => guard(() => setConnectionDialog({ existing: active }))}>
+                  onClick={() => setConnectionDialog({ existing: active })}>
                   {active.readOnly ? <><LockKeyhole size={12} />Read-only</> : <><LockOpen size={12} />Review writes</>}
                 </button>}
             </div>
@@ -473,8 +541,12 @@ export default function App() {
     </div>
     <footer className="statusbar"><span className="connection-status"><i className={`status-dot ${!active || (active.id !== DEMO_ID && !connected.has(active.id)) ? 'offline' : ''}`} />{active ? demo ? 'Demo workspace · No database connected' : connected.has(active.id) ? 'Connected' : 'Connects on demand' : 'No active connection'}
       {active && !demo && <span className="status-target" title={target}>{target}</span>}
-    </span><span>{active && !demo && connected.has(active.id) && <>{active.tls === 'disable' ? 'No TLS' : 'Verified TLS'}<i className="status-divider" /></>}UTF-8</span></footer>
-    {connectionDialog && <ConnectionDialog existing={connectionDialog.existing} onClose={() => setConnectionDialog(null)} onConnect={connect} />}
+    </span><span>{active && !demo && connected.has(active.id) && <>{tlsStatus[active.tls]}<i className="status-divider" /></>}UTF-8</span></footer>
+    {connectionDialog && <ConnectionDialog existing={connectionDialog.existing}
+      pendingEdits={edits.length > 0}
+      hasUnsavedChanges={tabs.some(tab => tab.profileId === connectionDialog.existing?.id && hasDraft(tab))
+        || (active?.id === connectionDialog.existing?.id && edits.length > 0)}
+      onClose={() => setConnectionDialog(null)} onConnect={connect} onDelete={deleteConnection} />}
     {quit && <Dialog title="Close the workspace?" onClose={() => setQuit(null)}>
       <p className="dialog-copy">You have {drafts} edited SQL {drafts === 1 ? 'draft' : 'drafts'} and {edits.length} pending cell {edits.length === 1 ? 'change' : 'changes'}. Closing the window discards this work.</p>
       <div className="dialog-footer">
@@ -486,7 +558,7 @@ export default function App() {
       <p className="dialog-copy">Closing <strong>{closing.name}</strong> will discard the SQL you typed. Drafts are kept in memory while the tab is open.</p>
       <div className="dialog-footer">
         <button className="secondary-button" onClick={() => setClosing(null)}>Keep editing</button>
-        <button className="danger-button" onClick={() => closeTab(closing)}>Close tab</button>
+        <button className="danger-button" onClick={() => closeTabs([closing])}>Close tab</button>
       </div>
     </Dialog>}
     {plan && active && <Dialog title={blocked ? 'Read-only connection' : plan.writes ? 'Review SQL before running' : 'Run multiple statements?'} wide onClose={() => setPlan(null)}>

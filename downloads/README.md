@@ -10,7 +10,7 @@ Requires an M-series Mac running macOS 13 Ventura or later. No Node.js, Rust, Po
 2. Drag **hey db** into **Applications**.
 3. Launch hey db and add a connection, or try the demo.
 
-The included 0.1.7 disk image is signed with Developer ID and notarized by Apple. The notarization ticket is attached to the disk image. macOS may still ask you to confirm the first launch. If macOS cannot verify the developer, check the version and checksum before opening the app. See [Apple’s guidance on opening downloaded apps](https://support.apple.com/en-us/102445).
+The included 0.1.8 disk image is signed with Developer ID and notarized by Apple. The notarization ticket is attached to the disk image. macOS may still ask you to confirm the first launch. If macOS cannot verify the developer, check the version and checksum before opening the app. See [Apple’s guidance on opening downloaded apps](https://support.apple.com/en-us/102445).
 
 ## Verify the download
 

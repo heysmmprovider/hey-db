@@ -29,6 +29,15 @@ async fn disconnect(state: State<'_, db::Database>, connection_id: String) -> Re
     state.disconnect(&connection_id).await
 }
 #[tauri::command]
+async fn delete_profile(
+    app: tauri::AppHandle,
+    state: State<'_, db::Database>,
+    id: String,
+) -> Result<(), String> {
+    storage::delete_profile(&app, &id)?;
+    state.disconnect(&id).await
+}
+#[tauri::command]
 async fn run_query(
     state: State<'_, db::Database>,
     connection_id: String,
@@ -100,7 +109,7 @@ pub fn run() {
             apply_edits,
             storage::list_profiles,
             storage::save_profile,
-            storage::delete_profile
+            delete_profile
         ])
         .run(tauri::generate_context!())
         .expect("Could not start hey db");

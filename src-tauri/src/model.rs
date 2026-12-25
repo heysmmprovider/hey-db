@@ -24,7 +24,7 @@ impl Profile {
         {
             return Err("Host, port, database, and username are required.".into());
         }
-        if !["verify-full", "disable"].contains(&self.tls.as_str()) {
+        if !["verify-full", "require", "disable"].contains(&self.tls.as_str()) {
             return Err("Unknown TLS mode.".into());
         }
         Ok(())

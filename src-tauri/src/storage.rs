@@ -91,46 +91,45 @@ pub fn save_profile(
                 "Could not store the password in the operating system's credential store."
             })?;
         }
-    } else if profiles
-        .iter()
-        .any(|p| p.id == profile.id && p.remember_password)
-    {
-        let entry = keyring::Entry::new(SERVICE, &profile.id)
-            .map_err(|_| "Credential storage is unavailable.")?;
-        match entry.delete_credential() {
+        profiles.retain(|p| p.id != profile.id);
+    } else {
+        remove_profile(&mut profiles, &profile.id, forget_password)?;
+    }
+    profiles.push(profile);
+    write(&app, &profiles)
+}
+fn forget_password(id: &str) -> keyring::Result<()> {
+    keyring::Entry::new(SERVICE, id)?.delete_credential()
+}
+fn remove_profile(
+    profiles: &mut Vec<Profile>,
+    id: &str,
+    delete_password: impl FnOnce(&str) -> keyring::Result<()>,
+) -> Result<(), String> {
+    if profiles.iter().any(|p| p.id == id && p.remember_password) {
+        match delete_password(id) {
             Ok(()) | Err(keyring::Error::NoEntry) => {}
             Err(_) => {
                 return Err("Could not remove the saved password from credential storage.".into())
             }
         }
     }
-    profiles.retain(|p| p.id != profile.id);
-    profiles.push(profile);
-    write(&app, &profiles)
-}
-#[tauri::command]
-pub fn delete_profile(app: tauri::AppHandle, id: String) -> Result<(), String> {
-    let _guard = STORAGE_LOCK.lock().map_err(|_| "Settings are busy.")?;
-    uuid::Uuid::parse_str(&id).map_err(|_| "Invalid connection ID.")?;
-    let mut profiles = read(&app)?;
-    if profiles.iter().any(|p| p.id == id && p.remember_password) {
-        let entry =
-            keyring::Entry::new(SERVICE, &id).map_err(|_| "Credential storage is unavailable.")?;
-        match entry.delete_credential() {
-            Ok(()) | Err(keyring::Error::NoEntry) => {}
-            Err(_) => return Err("Could not remove the saved password.".into()),
-        }
-    }
     profiles.retain(|p| p.id != id);
-    write(&app, &profiles)
+    Ok(())
+}
+pub fn delete_profile(app: &tauri::AppHandle, id: &str) -> Result<(), String> {
+    let _guard = STORAGE_LOCK.lock().map_err(|_| "Settings are busy.")?;
+    uuid::Uuid::parse_str(id).map_err(|_| "Invalid connection ID.")?;
+    let mut profiles = read(app)?;
+    remove_profile(&mut profiles, id, forget_password)?;
+    write(app, &profiles)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test]
-    fn credentials_are_bound_to_the_saved_destination() {
-        let saved = Profile {
+    fn saved_profile() -> Profile {
+        Profile {
             id: uuid::Uuid::new_v4().to_string(),
             name: "Original".into(),
             host: "localhost".into(),
@@ -140,7 +139,43 @@ mod tests {
             tls: "verify-full".into(),
             read_only: true,
             remember_password: true,
-        };
+        }
+    }
+
+    #[test]
+    fn deleting_a_profile_forgets_only_its_own_password() {
+        let entry =
+            keyring::Entry::new_with_credential(Box::<keyring::mock::MockCredential>::default());
+        entry.set_password("test").unwrap();
+        let saved = saved_profile();
+        let other = saved_profile();
+        let mut profiles = vec![saved.clone(), other.clone()];
+        remove_profile(&mut profiles, &saved.id, |id| {
+            assert_eq!(id, saved.id);
+            entry.delete_credential()
+        })
+        .unwrap();
+        assert!(matches!(entry.get_password(), Err(keyring::Error::NoEntry)));
+        assert_eq!(profiles.len(), 1);
+        assert_eq!(profiles[0].id, other.id);
+    }
+
+    #[test]
+    fn deletion_is_retryable_if_the_credential_store_fails() {
+        let saved = saved_profile();
+        let mut profiles = vec![saved.clone()];
+        let result = remove_profile(&mut profiles, &saved.id, |_| {
+            Err(keyring::Error::Invalid("test".into(), "unavailable".into()))
+        });
+        assert!(result.is_err());
+        assert_eq!(profiles.len(), 1);
+        remove_profile(&mut profiles, &saved.id, |_| Err(keyring::Error::NoEntry)).unwrap();
+        assert!(profiles.is_empty());
+    }
+
+    #[test]
+    fn credentials_are_bound_to_the_saved_destination() {
+        let saved = saved_profile();
         let profiles = std::slice::from_ref(&saved);
         let mut target = saved.clone();
         target.name = "Renamed".into();
@@ -161,6 +196,10 @@ mod tests {
             },
             Profile {
                 username: "other".into(),
+                ..saved.clone()
+            },
+            Profile {
+                tls: "require".into(),
                 ..saved.clone()
             },
             Profile {

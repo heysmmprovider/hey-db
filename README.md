@@ -20,7 +20,7 @@ Download hey db from **[heymydb.com](https://heymydb.com)**, or use the installe
 2. Drag **hey db** into **Applications**.
 3. Open hey db, add your PostgreSQL connection, or try the built-in demo with synthetic data.
 
-The included 0.1.7 disk image is signed with Developer ID and notarized by Apple. The notarization ticket is attached to the disk image. macOS may still ask you to confirm the first launch. If macOS cannot verify the developer, check the version and checksum before opening the app. See [Apple’s guidance on opening downloaded apps](https://support.apple.com/en-us/102445).
+The included 0.1.8 disk image is signed with Developer ID and notarized by Apple. The notarization ticket is attached to the disk image. macOS may still ask you to confirm the first launch. If macOS cannot verify the developer, check the version and checksum before opening the app. See [Apple’s guidance on opening downloaded apps](https://support.apple.com/en-us/102445).
 
 [Installer details and checksum](downloads/README.md). The included installer is for Apple Silicon only. Intel Mac, Windows, and Linux installers are not included; developers can [build from source](docs/development.md#build). Windows and Linux have not yet received manual platform QA.
 
@@ -72,16 +72,17 @@ There is no account, telemetry, hosted backend, or remote UI. The application co
 
 - Connection metadata is stored in Tauri's per-user application-data directory (`~/Library/Application Support/app.heydb.desktop/` on macOS).
 - Remembered passwords use macOS Keychain, Windows Credential Manager, or Linux Secret Service. Changing the host, port, username, database or TLS setting creates a separate connection and requires fresh credentials. Without “Remember password,” the password is used for the connection and is not written to settings.
+- To forget a connection, open its settings in the sidebar, choose **Delete connection**, and confirm. This closes its tabs, disconnects the session, and removes the saved settings and password from this computer. The PostgreSQL database and its data stay intact.
 - SQL tabs, loaded results, and pending edits stay in memory. Closing the window discards this work. The desktop app asks first if there are edited drafts or pending cell edits.
 - CSV files are written only to a destination you choose. Exports include loaded values, excluding staged edits; leading spreadsheet formula characters are prefixed with an apostrophe.
 - The application does not log SQL text, credentials, or result contents. Error messages are shown locally.
 - Use synthetic data in issues, tests, screenshots, and contributions. Never commit connection settings, database dumps, credentials, certificates, or `.env` files.
 
-TLS defaults to certificate and hostname verification. The unencrypted option is intended for local development. Custom CA selection and SSH tunnels are not implemented yet.
+TLS defaults to certificate and hostname verification. **TLS · Skip certificate verification** requires encryption and accepts self-signed certificates. It skips both certificate and hostname checks, so an attacker could impersonate the server. Use it only on a trusted network. **No TLS** is intended for local development. Custom CA selection and SSH tunnels are not implemented yet.
 
 ## Current scope
 
-### Running SQL in 0.1.7
+### Running SQL in 0.1.8
 
 - **Run statement** (⌘Enter) runs the statement at the cursor. Selecting SQL changes the action to **Run selection**. Select a complete transaction to run it together.
 - **Run all** (⇧⌘Enter) uses the entire editor. Review multi-statement scripts before execution. The review identifies the database, user, host and exact SQL.

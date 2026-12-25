@@ -22,6 +22,7 @@ test('selection, cursor, and explicit Run all are distinct', () => {
 });
 
 test('edits to the destination require a fresh password', () => {
+  expect(sameDestination({ ...demoProfile, tls: 'verify-full' }, { ...demoProfile, tls: 'require' })).toBe(false);
   for (const change of [{ host: 'another' }, { port: 6543 }, { database: 'staging' }, { username: 'admin' }, { tls: 'verify-full' as const }]) {
     expect(sameDestination(demoProfile, { ...demoProfile, ...change })).toBe(false);
   }

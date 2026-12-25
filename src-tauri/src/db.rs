@@ -30,6 +30,7 @@ type ActiveOperation = SyncMutex<Option<Operation>>;
 struct Session {
     client: Mutex<Client>,
     profile: Profile,
+    tls: MakeTlsConnector,
     active: ActiveOperation,
     snapshots: Mutex<VecDeque<Snapshot>>,
     // NOTICE and WARNING messages the driver task has received but no
@@ -91,8 +92,14 @@ fn server_message(notice: DbError) -> ServerMessage {
         hint: notice.hint().map(str::to_owned),
     }
 }
-fn tls() -> Result<MakeTlsConnector, String> {
-    native_tls::TlsConnector::builder()
+fn tls(profile: &Profile) -> Result<MakeTlsConnector, String> {
+    let mut builder = native_tls::TlsConnector::builder();
+    if profile.tls == "require" {
+        builder
+            .danger_accept_invalid_certs(true)
+            .danger_accept_invalid_hostnames(true);
+    }
+    builder
         .build()
         .map(MakeTlsConnector::new)
         .map_err(|_| "Could not initialize secure connections.".into())
@@ -183,8 +190,11 @@ impl Database {
             } else {
                 tokio_postgres::config::SslMode::Require
             });
+        // PostgreSQL opens a separate connection for cancellation. Reuse this
+        // session's TLS policy for both manual and result-limit cancellations.
+        let tls = tls(&profile)?;
         let (client, mut connection) =
-            tokio::time::timeout(Duration::from_secs(15), config.connect(tls()?))
+            tokio::time::timeout(Duration::from_secs(15), config.connect(tls.clone()))
                 .await
                 .map_err(|_| "Connection timed out after 15 seconds.")?
                 .map_err(error)?;
@@ -207,6 +217,7 @@ impl Database {
             Arc::new(Session {
                 client: Mutex::new(client),
                 profile,
+                tls,
                 active: SyncMutex::new(None),
                 snapshots: Mutex::new(VecDeque::new()),
                 notices: SyncMutex::new(receiver),
@@ -227,7 +238,7 @@ impl Database {
                     active.token.clone()
                 });
             if let Some(token) = token {
-                let _ = token.cancel_query(tls()?).await;
+                let _ = token.cancel_query(session.tls.clone()).await;
             }
         }
         Ok(())
@@ -245,7 +256,10 @@ impl Database {
                 active.token.clone()
             });
         if let Some(token) = token {
-            token.cancel_query(tls()?).await.map_err(error)?;
+            token
+                .cancel_query(session.tls.clone())
+                .await
+                .map_err(error)?;
         }
         Ok(())
     }
@@ -579,7 +593,10 @@ impl Database {
                         let size: usize = values.iter().flatten().map(String::len).sum();
                         if rows.len() >= MAX_ROWS || bytes + size > MAX_BYTES {
                             truncated = true;
-                            token.cancel_query(tls()?).await.map_err(error)?;
+                            token
+                                .cancel_query(session.tls.clone())
+                                .await
+                                .map_err(error)?;
                         } else {
                             bytes += size;
                             rows.push(values);

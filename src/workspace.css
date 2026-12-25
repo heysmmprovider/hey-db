@@ -134,6 +134,9 @@ button.access-badge:hover { box-shadow: 0 0 0 1px currentColor; }
 .access-choice input:checked::before { transform: translateX(15px); }
 .target-note { color: var(--amber); font-size: 12px; line-height: 1.5; margin: 0; }
 .dialog-footer { position: sticky; bottom: 0; background: var(--panel); }
+.delete-copy { overflow-wrap: anywhere; }
+.delete-copy strong { color: var(--text); }
+.delete-copy code { display: block; font: 12px/1.6 var(--mono); margin-bottom: 8px; }
 .sql-review { padding: 20px; line-height: 1.6; overflow-wrap: anywhere; }
 .review-target, .risk-note { display: flex; align-items: center; gap: 10px; }
 .review-target svg, .risk-note svg { flex: none; }
@@ -165,6 +168,11 @@ button.access-badge:hover { box-shadow: 0 0 0 1px currentColor; }
   .dialog fieldset input:not([type="checkbox"]), .dialog select { padding: 7px 9px; }
   .dialog-footer, .dialog-heading { padding-top: 11px; padding-bottom: 11px; }
   .welcome-mark { margin-bottom: 12px; width: 54px; height: 54px; }
+}
+@media (max-height: 720px) and (min-width: 720px) {
+  .dialog:has(.connection-intro) { width: 650px; }
+  .dialog fieldset { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); column-gap: 14px; }
+  .dialog fieldset > :is(.transport-security, .target-note, .check-label, .access-choice) { grid-column: 1 / -1; }
 }
 .connection-status { min-width: 0; white-space: nowrap; }
 .status-target, .title-name { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
