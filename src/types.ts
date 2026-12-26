@@ -1,4 +1,4 @@
-export type Profile = { id: string; name: string; host: string; port: number; database: string; username: string; tls: 'verify-full' | 'require' | 'disable'; readOnly: boolean; rememberPassword: boolean };
+export type Profile = { id: string; name: string; host: string; port: number; database: string; username: string; tls: 'verify-full' | 'require' | 'disable'; readOnly: boolean; directWrites: boolean; rememberPassword: boolean };
 export type ResultColumn = { name: string; dataType: string; editable: boolean; primaryKey: boolean };
 export type QueryResult = { id: string; columns: ResultColumn[]; rows: (string | null)[][]; affectedRows: number; elapsedMs: number; truncated: boolean; readOnlyReason: string | null; table: string | null };
 export type ServerMessage = { severity: string; message: string; detail: string | null; hint: string | null };

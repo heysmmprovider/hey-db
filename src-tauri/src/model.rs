@@ -11,6 +11,8 @@ pub struct Profile {
     pub username: String,
     pub tls: String,
     pub read_only: bool,
+    #[serde(default)]
+    pub direct_writes: bool,
     pub remember_password: bool,
 }
 

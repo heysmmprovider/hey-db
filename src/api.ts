@@ -10,7 +10,7 @@ const demoRows: (string | null)[][] = [
 ];
 const demoColumns = [{ name: 'id', dataType: 'int4', primaryKey: true, editable: false }, { name: 'name', dataType: 'text', primaryKey: false, editable: true }, { name: 'status', dataType: 'text', primaryKey: false, editable: true }, { name: 'stock', dataType: 'int4', primaryKey: false, editable: true }];
 let demoSnapshot: QueryResult | null = null;
-export const demoProfile: Profile = { id: DEMO_ID, name: 'Demo store', host: 'Sample data', port: 5432, database: 'demo_store', username: 'demo', tls: 'disable', readOnly: false, rememberPassword: false };
+export const demoProfile: Profile = { id: DEMO_ID, name: 'Demo store', host: 'Sample data', port: 5432, database: 'demo_store', username: 'demo', tls: 'disable', readOnly: false, directWrites: false, rememberPassword: false };
 export const api = {
   profiles: () => desktop ? invoke<Profile[]>('list_profiles') : Promise.resolve([]),
   saveProfile: (profile: Profile, password?: string) => invoke<void>('save_profile', { profile, password }),

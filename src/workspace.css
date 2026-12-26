@@ -69,7 +69,23 @@
 .query-tab { display: flex; align-items: center; padding: 0 8px 0 0; gap: 4px; flex: none; max-width: 212px; }
 .query-tab.active::after { top: 0; left: 0; right: 0; bottom: auto; }
 .query-tab.active .tab-target svg { color: var(--accent); }
-.query-tab:not(.active):hover { background: var(--hover); }
+.query-tab:not(.active):hover, .query-tab.menu-open { background: var(--hover); }
+.tab-menu {
+  position: fixed; z-index: 30; min-width: 190px; padding: 5px;
+  background: var(--panel); border: 1px solid var(--line); border-radius: 9px;
+  box-shadow: 0 6px 24px #0002, 0 1px 5px #0001;
+}
+.tab-menu button {
+  display: flex; width: 100%; padding: 7px 10px; font-size: 13px;
+  justify-content: flex-start; border-radius: 5px;
+}
+.tab-menu button:last-child { margin-top: 7px; position: relative; }
+.tab-menu button:last-child::before {
+  content: ''; position: absolute; top: -4px; left: 3px; right: 3px; border-top: 1px solid var(--line);
+}
+.tab-menu button:enabled:hover, .tab-menu:not(:has(button:hover)) button:focus-visible {
+  outline: none; background: var(--accent-solid); color: white;
+}
 .tab-target { padding: 0 8px 0 15px; min-width: 0; height: 100%; font-size: 13px; }
 .tab-target svg, .query-context svg, .access-badge, .query-actions { flex: none; }
 .tab-close { width: 21px; height: 21px; }
@@ -79,6 +95,8 @@
 .host-label { flex-shrink: 2; }
 .protected { color: var(--green); background: var(--green-soft); }
 .writable { color: var(--amber); background: var(--amber-soft); }
+.direct, .direct-icon { color: var(--danger); }
+.direct { background: var(--danger-soft); }
 .access-badge { display: flex; align-items: center; gap: 5px; padding: 5px 8px; font-size: 11px; font-weight: 550; border-radius: 6px; }
 button.access-badge:hover { box-shadow: 0 0 0 1px currentColor; }
 .access-badge.demo { background: var(--accent-soft); color: var(--accent); }
@@ -117,21 +135,15 @@ button.access-badge:hover { box-shadow: 0 0 0 1px currentColor; }
 .dialog label input, .dialog select { font-size: 13px; }
 .dialog fieldset { gap: 12px; }
 .dialog .access-choice {
-  display: flex; flex-direction: row; align-items: center; padding: 12px; gap: 11px;
-  border-radius: 8px; cursor: pointer;
+  display: grid; grid-template-columns: 1fr auto; align-items: center; padding: 10px 12px;
+  gap: 7px; border-radius: 8px; color: var(--text);
 }
-.access-choice span { flex: 1; }
-.access-choice small { display: block; font-size: 12px; line-height: 1.4; margin-top: 3px; }
-.access-choice input {
-  appearance: none; -webkit-appearance: none; width: 36px; height: 21px; padding: 0;
-  border-radius: 14px; background: var(--faint); cursor: pointer; margin: 0; border: 0;
-}
-.access-choice input::before {
-  display: block; content: ''; width: 17px; height: 17px; margin: 2px;
-  background: white; border-radius: 50%; box-shadow: 0 1px 3px #0002;
-}
-.access-choice input:checked { background: #18835c; }
-.access-choice input:checked::before { transform: translateX(15px); }
+.access-choice span { display: flex; align-items: center; gap: 6px; }
+.access-choice select { padding: 6px 9px; }
+.access-choice small { grid-column: 1 / -1; font-size: 12px; line-height: 1.4; }
+.access-choice.protected small, .access-choice.protected svg { color: var(--green); }
+.access-choice.writable small, .access-choice.writable svg { color: var(--amber); }
+.access-choice.direct small, .access-choice.direct svg { color: var(--danger); }
 .target-note { color: var(--amber); font-size: 12px; line-height: 1.5; margin: 0; }
 .dialog-footer { position: sticky; bottom: 0; background: var(--panel); }
 .delete-copy { overflow-wrap: anywhere; }

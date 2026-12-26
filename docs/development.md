@@ -39,7 +39,7 @@ Use the signed release command for public downloads. It submits the finished dis
 3. Use the version to rebuild, or omit it to increment the patch number.
 
 ```sh
-npm run release -- --notarize 0.1.8
+npm run release -- --notarize 0.1.9
 ```
 
 Release builds remap the local home directory to `/builder` in Rust source paths. The Developer ID certificate still identifies the signer. The script checks the credentials before building, verifies the team on both signatures, and submits the signed DMG. It waits for Apple to accept it, staples and validates the ticket, checks Gatekeeper, then updates the local installer and checksum. Rejected submissions and failed verification leave the previous download in place.
@@ -51,7 +51,7 @@ The ready-to-install preview lives in [`downloads/`](../downloads/README.md), al
 For a local preview without the notarization checks, use an Apple Silicon Mac with native Node.js 22.12+, Rust installed through rustup, and Xcode Command Line Tools. The command below can replace the local download with an ad-hoc preview. Use the Build section above for an isolated development build.
 
 ```sh
-npm run release -- 0.1.8
+npm run release -- 0.1.9
 ```
 
 Use the version you want to release. `npm run release` without a version increments the patch number automatically; specifying the current version rebuilds it. Older versions and prerelease suffixes are rejected. Run `npm run release -- --help` for usage.
@@ -59,7 +59,7 @@ Use the version you want to release. `npm run release` without a version increme
 If the release stops at `npm ci` with an `EALLOWSCRIPTS` error, a user-level `allow-scripts` setting in `~/.npmrc` is being forwarded by `npm run` to the nested install, which newer npm versions reject for project installs. Start the script directly instead, which skips that forwarding:
 
 ```sh
-node scripts/release.mjs --notarize 0.1.8
+node scripts/release.mjs --notarize 0.1.9
 ```
 
 The script installs dependencies with `npm ci`, synchronizes the versions in npm, Tauri, Cargo, and both lockfiles, and runs the frontend, Rust, and temporary PostgreSQL tests plus formatting and Clippy checks. The UI reads its displayed version from `package.json`. It builds the Apple Silicon `.app` and `.dmg`, verifies the app version, architecture, signature, and disk image, then replaces these files:

@@ -20,7 +20,7 @@ Download hey db from **[heymydb.com](https://heymydb.com)**, or use the installe
 2. Drag **hey db** into **Applications**.
 3. Open hey db, add your PostgreSQL connection, or try the built-in demo with synthetic data.
 
-The included 0.1.8 disk image is signed with Developer ID and notarized by Apple. The notarization ticket is attached to the disk image. macOS may still ask you to confirm the first launch. If macOS cannot verify the developer, check the version and checksum before opening the app. See [Apple’s guidance on opening downloaded apps](https://support.apple.com/en-us/102445).
+The included 0.1.9 disk image is signed with Developer ID and notarized by Apple. The notarization ticket is attached to the disk image. macOS may still ask you to confirm the first launch. If macOS cannot verify the developer, check the version and checksum before opening the app. See [Apple’s guidance on opening downloaded apps](https://support.apple.com/en-us/102445).
 
 [Installer details and checksum](downloads/README.md). The included installer is for Apple Silicon only. Intel Mac, Windows, and Linux installers are not included; developers can [build from source](docs/development.md#build). Windows and Linux have not yet received manual platform QA.
 
@@ -28,7 +28,7 @@ The included 0.1.8 disk image is signed with Developer ID and notarized by Apple
 
 - New PostgreSQL connections start in read-only mode with verified TLS. Existing connections keep their saved access setting.
 - Schema explorer with table/view discovery, columns, primary keys, and index definitions.
-- Each SQL tab keeps its connection, draft, selection and undo history. Opening a table leaves edited drafts intact.
+- Each SQL tab keeps its connection, draft, selection and undo history. Opening a table leaves edited drafts intact. Right-click a tab to close it, all other tabs, tabs to its right or left, or all tabs. If any of those tabs contain drafts or pending edits, you can cancel before anything closes.
 - A result grid that virtualizes both rows and columns. Integers, decimals, timestamps, and other values remain strings so JavaScript cannot round your data.
 - Inline cell edits, pending-change highlights, discard, parameterized UPDATE previews, and transactional Apply.
 - Filter loaded rows with ⌘F in the grid, move between cells with arrow keys and copy a cell with ⌘C. Export the full loaded result as CSV, TSV or JSON.
@@ -37,7 +37,17 @@ The included 0.1.8 disk image is signed with Developer ID and notarized by Apple
 
 PostgreSQL is the focus of this release. The database layer is kept separate from the interface to make future database support easier to add.
 
+## Choose how to handle writes
+
+Click the **Read-only**, **Review writes** or **Direct writes** badge next to the database name. Choose an **Access mode** in connection settings and click **Connect & save**. The choice applies to every tab for that connection.
+
+- **Read-only** blocks ordinary writes. New connections start here.
+- **Review writes** shows the SQL and destination before running writes or multi-statement scripts. Some operations, including DROP, TRUNCATE, procedural DO blocks and DELETE or UPDATE without a WHERE clause, require typing the database name. Existing writable connections keep this mode after upgrading.
+- **Direct writes** skips SQL review and database-name confirmation, even for destructive commands. Cell edits stay staged until you click **Apply changes** or press ⌘S, which saves them immediately without a preview.
+
 ## Edit a result
+
+In the demo or on a connection using **Review writes**, try the following example with the sample products table.
 
 ```sql
 SELECT id, name, status, stock
@@ -82,11 +92,11 @@ TLS defaults to certificate and hostname verification. **TLS · Skip certificate
 
 ## Current scope
 
-### Running SQL in 0.1.8
+### Running SQL in 0.1.9
 
 - **Run statement** (⌘Enter) runs the statement at the cursor. Selecting SQL changes the action to **Run selection**. Select a complete transaction to run it together.
-- **Run all** (⇧⌘Enter) uses the entire editor. Review multi-statement scripts before execution. The review identifies the database, user, host and exact SQL.
-- Ordinary reads and refreshes run in PostgreSQL read-only transactions, even on a connection configured for writes. The app asks before running SQL it classifies as requiring write access. Some statements, including DELETE or UPDATE without a WHERE clause, DROP, TRUNCATE and procedural DO blocks, require typing the target database name.
+- **Run all** (⇧⌘Enter) uses the entire editor. Multi-statement scripts prompt for confirmation unless you selected **Direct writes**.
+- Ordinary reads and refreshes run in PostgreSQL read-only transactions, even on a connection configured for writes.
 - Use a PostgreSQL role with limited privileges for browsing. Review prompts cannot detect every dangerous condition or prevent side effects outside PostgreSQL. Functions that require writes may fail when called from a normal SELECT.
 
 ### Transaction behavior

@@ -1,17 +1,22 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { AlertTriangle, Copy, LockOpen, Monitor, SearchX, ShieldAlert, ArrowDownToLine, ArrowRight, CheckCheck, ChevronDown, ChevronRight, CircleHelp, Database, FileCode2, KeyRound, LayoutPanelLeft, LoaderCircle, LockKeyhole, Moon, Play, Plug, Plus, RefreshCw, Search, Settings2, ShieldCheck, Square, Sun, Table2, Trash2, Undo2, X } from 'lucide-react';
+import { AlertTriangle, Copy, LockOpen, Monitor, SearchX, ShieldAlert, ArrowDownToLine, ArrowRight, CheckCheck, ChevronDown, ChevronRight, CircleHelp, Database, KeyRound, LayoutPanelLeft, LoaderCircle, LockKeyhole, Moon, Play, Plug, Plus, RefreshCw, Search, Settings2, ShieldCheck, Square, Sun, Table2, Trash2, Undo2, X } from 'lucide-react';
 import type { ReactNode } from 'react';
 import { api, DEMO_ID, demoProfile, desktop } from './api';
 import { DEFAULT_SQL, stageEdit, exportData, type ExportFormat } from './data';
 import type { CellEdit, PlannedUpdate, Profile, QueryResult, RunPlan, ScriptResult, TableDetails, TableInfo } from './types';
-import { cachedResult, createTab, runInput, sameDestination, tableTab, type Tab } from './workspace';
+import { accessMode, cachedResult, createTab, hasDraft, runInput, runMode, sameDestination, tableTab, unsavedChanges, type Tab } from './workspace';
+import TabBar from './TabBar';
 import SqlEditor from './SqlEditor';
 import type { EditorHandle } from './SqlEditor';
 import ResultGrid from './ResultGrid';
 import { version as appVersion } from '../package.json';
 
 const message = (error: unknown) => error instanceof Error ? error.message : String(error);
-const hasDraft = (tab: Tab) => tab.sql !== tab.original && !!tab.sql.trim();
+const modeInfo = {
+  'Read-only': { style: 'protected', text: 'PostgreSQL blocks ordinary writes to stored data.' },
+  'Review writes': { style: 'writable', text: 'Review SQL writes and staged cell edits before applying them.' },
+  'Direct writes': { style: 'direct', text: 'SQL runs without confirmation, even DROP and DELETE. Click Apply changes or press ⌘S to save staged edits immediately.' },
+};
 const tlsStatus = { 'verify-full': 'Verified TLS', require: 'Unverified TLS', disable: 'No TLS' };
 type TabCache = { result: QueryResult; details: TableDetails | null; table: TableInfo | null; refreshSql: string; execution: ScriptResult | null };
 
@@ -33,14 +38,19 @@ type ConnectionDialogProps = {
 };
 
 function ConnectionDialog({ existing, hasUnsavedChanges, pendingEdits, onClose, onConnect, onDelete }: ConnectionDialogProps) {
-  const [profile, setProfile] = useState<Profile>(existing ?? { id: crypto.randomUUID(), name: '', host: 'localhost', port: 5432, database: 'postgres', username: '', tls: 'verify-full', readOnly: true, rememberPassword: false });
+  const [profile, setProfile] = useState<Profile>(existing ?? { id: crypto.randomUUID(), name: '', host: 'localhost', port: 5432, database: 'postgres', username: '', tls: 'verify-full', readOnly: true, directWrites: false, rememberPassword: false });
   const [password, setPassword] = useState(''); const [touched, setTouched] = useState(false); const [busy, setBusy] = useState(false); const [error, setError] = useState('');
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const mode = accessMode(profile);
   const changedTarget = existing && !sameDestination(existing, profile);
   const canReuse = existing?.rememberPassword && profile.rememberPassword && !changedTarget;
   const field = (key: keyof Profile, value: string | number | boolean) => {
     const next = { ...profile, [key]: value };
-    if (!sameDestination(profile, next) && password) { setPassword(''); setTouched(false); }
+    if (!sameDestination(profile, next)) {
+      if (password) { setPassword(''); setTouched(false); }
+      // Never carry a saved opt-out over to another database.
+      if (existing && profile.directWrites) { next.directWrites = false; next.readOnly = true; }
+    }
     setProfile(next);
   };
   const submit = async (action: () => Promise<void>) => {
@@ -86,10 +96,13 @@ function ConnectionDialog({ existing, hasUnsavedChanges, pendingEdits, onClose, 
         {profile.tls === 'require' && <p className="target-note">Traffic is encrypted, but the server’s identity is unverified. Only use this on a trusted network.</p>}
         {profile.tls === 'disable' && <p className="target-note">No encryption or server verification. Use only for trusted local development.</p>}
         <label className="check-label"><input autoCorrect="off" autoCapitalize="none" spellCheck={false} type="checkbox" checked={profile.rememberPassword} onChange={e => field('rememberPassword', e.target.checked)} />Remember password in the system keychain</label>
-        <label className={`access-choice ${profile.readOnly ? 'protected' : 'writable'}`}>
-          {profile.readOnly ? <LockKeyhole size={17} /> : <LockOpen size={17} />}
-          <span><strong>Read-only connection</strong><small>{profile.readOnly ? 'PostgreSQL blocks ordinary writes to stored data.' : 'Writes enabled. Review changes before running them.'}</small></span>
-          <input type="checkbox" checked={profile.readOnly} onChange={e => field('readOnly', e.target.checked)} />
+        <label className={`access-choice ${modeInfo[mode].style}`}>
+          <span>{profile.readOnly ? <LockKeyhole size={15} /> : <LockOpen size={15} />}<strong>Access mode</strong></span>
+          <select aria-label="Access mode" aria-describedby="access-description" value={mode}
+            onChange={e => setProfile({ ...profile, readOnly: e.target.value === 'Read-only', directWrites: e.target.value === 'Direct writes' })}>
+            {Object.keys(modeInfo).map(name => <option key={name}>{name}</option>)}
+          </select>
+          <small id="access-description">{modeInfo[mode].text}</small>
         </label>
         {changedTarget && <p className="target-note">This destination will be saved as a new connection to keep existing tabs on their original database.{existing.rememberPassword && ' Enter its password again.'}</p>}
         {pendingEdits && <p className="target-note">Apply or discard your pending cell edits before connecting.</p>}
@@ -117,7 +130,7 @@ export default function App() {
   const [tabs, setTabs] = useState<Tab[]>([]);
   const [tabId, setTabId] = useState('');
   const [quit, setQuit] = useState<(() => void) | null>(null);
-  const [closing, setClosing] = useState<Tab | null>(null);
+  const [closing, setClosing] = useState<ReturnType<typeof unsavedChanges>>(null);
   const [selectedSql, setSelectedSql] = useState(false);
   const [plan, setPlan] = useState<RunPlan | null>(null);
   const [confirmedName, setConfirmedName] = useState('');
@@ -125,9 +138,7 @@ export default function App() {
   const tabCache = useRef(new Map<string, TabCache>());
   const latestResults = useRef(new Map<string, string>());
   const nextNumber = useRef(1);
-  const tabStrip = useRef<HTMLDivElement>(null);
   const search = useRef<HTMLInputElement>(null);
-  useEffect(() => { tabStrip.current?.querySelector('.query-tab.active')?.scrollIntoView({ block: 'nearest', inline: 'nearest' }); }, [tabId]);
   const [result, setResult] = useState<QueryResult | null>(null); const [details, setDetails] = useState<TableDetails | null>(null); const [selectedTable, setSelectedTable] = useState<TableInfo | null>(null);
   const [execution, setExecution] = useState<ScriptResult | null>(null);
   const [edits, setEdits] = useState<CellEdit[]>([]); const [cell, setCell] = useState<{ row: number; column: number } | null>(null);
@@ -238,6 +249,12 @@ export default function App() {
     setTabs(rest);
     setClosing(null);
   };
+  const requestClose = (removed: Tab[]) => {
+    if (locked || inFlight.current || !removed.length) return;
+    const pending = unsavedChanges(removed, tabId, edits.length);
+    if (pending) setClosing(pending);
+    else closeTabs(removed);
+  };
   const deleteConnection = async (id: string) => {
     if (inFlight.current) throw new Error('Wait for the current operation to finish.');
     inFlight.current = true;
@@ -265,7 +282,7 @@ export default function App() {
       lastSql.current = data.refreshSql ?? ''; setExecution(data); setResult(data.result); setEdits([]); setView('results');
       if (data.error) setError(data.error);
       else if (data.totalStatements > 1) setNotice(`${data.statements.filter(s => s.committed).length} of ${data.totalStatements} statements committed. Showing the last result.`);
-      else if (data.result && !data.result.columns.length) setNotice(`Statement completed · ${data.result.affectedRows} rows affected`);
+      else if (data.result && !data.result.columns.length) setNotice(`Statement completed · ${data.result.affectedRows} ${data.result.affectedRows === 1 ? 'row' : 'rows'} affected`);
       try {
         const loaded = await api.tables(profile.id); setTableCache(cache => ({ ...cache, [profile.id]: loaded }));
         const inspected = table ?? (profile.id === active?.id ? selectedTable : null);
@@ -296,12 +313,13 @@ export default function App() {
     } finally {
       inFlight.current = false; setPlanning(false);
     }
-    if (prepared.writes || prepared.count > 1) {
+    const mode = runMode(active, prepared);
+    if (mode === 'review') {
       setConfirmedName('');
       setPlan(prepared);
       return;
     }
-    await run(prepared.sql);
+    await run(prepared.sql, active, false, undefined, mode === 'write');
   };
   const connect = async (profile: Profile, password?: string) => {
     if (inFlight.current) throw new Error('Wait for the running query.');
@@ -327,15 +345,18 @@ export default function App() {
     void run(tab.sql, profile, true, table);
   });
   const stage = useCallback((edit: CellEdit) => { if (result && !locked && result.columns[edit.column]?.editable) { setEdits(current => stageEdit(current, result, edit)); setNotice(''); } }, [result, locked]);
-  const preview = async () => {
+  const direct = active && accessMode(active) === 'Direct writes';
+  const saveEdits = async () => {
     if (!active || !result || !edits.length || locked || inFlight.current) return;
+    if (direct) return apply();
     inFlight.current = true;
     setPlanning(true);
     try { setReview(await api.preview(active.id, result.id, edits)); setReviewError(''); } catch (err) { setError(message(err)); }
     finally { inFlight.current = false; setPlanning(false); }
   };
   const apply = async () => {
-    if (!active || !result || applying) return; setApplying(true); setReviewError('');
+    if (!active || !result || !edits.length || locked || inFlight.current) return;
+    setApplying(true); setReviewError(''); setError('');
     try {
       const count = await api.apply(active.id, result.id, edits);
       setEdits([]); setReview(null);
@@ -349,7 +370,10 @@ export default function App() {
       const refreshed = await run(lastSql.current, active, true);
       if (refreshed) setNotice(summary);
       else setError(reason => `${summary} Refresh failed. ${reason}`);
-    } catch (err) { setReviewError(message(err)); }
+    } catch (err) {
+      if (review) setReviewError(message(err));
+      else setError(message(err));
+    }
     finally { setApplying(false); }
   };
   const copyCell = async (row: number, column: number) => {
@@ -390,7 +414,7 @@ export default function App() {
   useEffect(() => {
     const fn = (event: KeyboardEvent) => {
       if (document.querySelector('dialog[open]') || !(event.metaKey || event.ctrlKey)) return;
-      if (event.key.toLowerCase() === 's') { event.preventDefault(); void preview(); }
+      if (event.key.toLowerCase() === 's') { event.preventDefault(); void saveEdits(); }
       if (event.key.toLowerCase() === 'f' && view === 'results' && result?.rows.length && !(event.target as HTMLElement)?.closest('.sql-editor')) {
         event.preventDefault(); setFinding(true);
         requestAnimationFrame(() => document.querySelector<HTMLInputElement>('.row-search input')?.select());
@@ -470,7 +494,7 @@ export default function App() {
           <p>{profiles.length ? 'Pick a saved database or add a new connection.' : 'New connections start in read-only mode. Browse tables and run queries with protection against accidental writes.'}</p>
           {profiles.length > 0 && <div className="saved-connections">{profiles.map(p => <button key={p.id} disabled={locked} onClick={() => connectSaved(p)}>
             <Database size={18} /><span><strong>{p.name}</strong><small>{p.database} · {p.host}</small></span>
-            {p.readOnly ? <LockKeyhole size={15} aria-label="Read-only" /> : <LockOpen className="write-icon" size={15} aria-label="Writes enabled" />}<ChevronRight size={14} />
+            {p.readOnly ? <LockKeyhole size={15} aria-label="Read-only" /> : <LockOpen className={p.directWrites ? 'direct-icon' : 'write-icon'} size={15} aria-label={accessMode(p)} />}<ChevronRight size={14} />
           </button>)}</div>}
           <div className="welcome-actions">
             <button className="primary-button" disabled={locked} onClick={() => setConnectionDialog({})}><Plus size={16} />New connection</button>
@@ -478,32 +502,16 @@ export default function App() {
           </div>
           <div className="welcome-footnote"><ShieldCheck size={15} />The demo uses sample data on this device.</div>
         </div> : <>
-          <div className="tabbar">
-            <div className="tabs" ref={tabStrip}>{tabs.map(tab => {
-              const profile = profileFor(tab.profileId)!;
-              const changed = hasDraft(tab);
-              return <div key={tab.id} className={`query-tab ${tab.id === tabId ? 'active' : ''}`}>
-                <button className="tab-target" disabled={locked} aria-pressed={tab.id === tabId} title={`${profile.name} · ${tab.name}${changed ? ' · Edited draft' : ''}`}
-                  onClick={() => { if (tab.id !== tabId) guard(() => openTab(tab, profile)); }}>
-                  {tab.table ? <Table2 size={14} /> : <FileCode2 size={15} />}<span>{tab.name}</span>
-                  {(changed || (tab.id === tabId && !!edits.length)) && <i className="pending-dot" aria-label="Unsaved changes" />}
-                </button>
-                <button className="icon-button tab-close" disabled={locked} aria-label={`Close ${tab.name}`} title="Close tab"
-                  onClick={() => {
-                    const close = () => changed ? setClosing(tab) : closeTabs([tab]);
-                    if (tab.id === tabId) guard(close); else close();
-                  }}><X size={13} /></button>
-              </div>;
-            })}</div>
-            <button className="icon-button new-tab" onClick={newTab} disabled={locked} aria-label="New query" title="New query"><Plus size={17} /></button>
-          </div>
+          <TabBar tabs={tabs} activeId={tabId} pendingEdits={!!edits.length} locked={locked}
+            connectionName={id => profileFor(id)!.name} onNew={newTab} onClose={requestClose}
+            onSelect={tab => guard(() => openTab(tab, profileFor(tab.profileId)!))} />
           <div className="query-toolbar">
             <div className="query-context" title={demo ? 'Sample data only' : target}>
               <Database size={14} /><strong>{active.database}</strong>{!demo && <span className="host-label">{active.host}</span>}
               {demo ? <span className="access-badge demo">Sample data</span> :
-                <button className={`access-badge ${active.readOnly ? 'protected' : 'writable'}`} disabled={locked} title="Review connection settings"
+                <button className={`access-badge ${modeInfo[accessMode(active)].style}`} disabled={locked} title="Change access mode in connection settings"
                   onClick={() => setConnectionDialog({ existing: active })}>
-                  {active.readOnly ? <><LockKeyhole size={12} />Read-only</> : <><LockOpen size={12} />Review writes</>}
+                  {active.readOnly ? <LockKeyhole size={12} /> : <LockOpen size={12} />}{accessMode(active)}<Settings2 size={12} />
                 </button>}
             </div>
             <div className="query-actions">
@@ -533,8 +541,8 @@ export default function App() {
           {notice && <div className="notice success" role="status"><CheckCheck size={15} /><span>{notice}</span><button className="icon-button" onClick={() => setNotice('')} aria-label="Dismiss notification"><X size={14} /></button></div>}
           {execution && (execution.totalStatements > 1 || serverMessages > 0) && <details className="execution-summary" open={serverMessages > 0}><summary>{execution.statements.filter(s => s.committed).length} / {execution.totalStatements} statements committed · {serverMessages > 0 && <>{serverMessages} server {serverMessages === 1 ? 'message' : 'messages'} · </>}Execution details</summary><ol>{execution.statements.map(statement => <li key={statement.number}><strong>{statement.number}. {statement.command}</strong><span>{statement.committed ? 'Committed' : 'Not committed'} · {statement.returnedRows ? `${statement.returnedRows} rows returned` : `${statement.affectedRows} rows affected`} · {statement.elapsedMs} ms</span>{statement.messages.length > 0 && <ul className="server-messages" aria-label={`Server messages for statement ${statement.number}`}>{statement.messages.map((item, index) => <li key={index} className={`server-message${item.severity === 'WARNING' ? ' warning' : ''}`}><em>{item.severity}</em><span>{item.message}{item.detail && <small>Detail: {item.detail}</small>}{item.hint && <small>Hint: {item.hint}</small>}</span></li>)}</ul>}</li>)}</ol></details>}
           {result?.truncated && <div className="notice warning">Showing up to 1,000 rows / 8 MiB. Remaining results were canceled. Use LIMIT and filters to narrow your query.</div>}
-          {edits.length > 0 && <div className="pending-bar"><span><i className="pending-dot" /><strong>{edits.length} pending {edits.length === 1 ? 'change' : 'changes'}</strong><small>across {pendingRows} {pendingRows === 1 ? 'row' : 'rows'}</small></span><div><button className="text-button" disabled={applying} onClick={() => setDiscard(() => () => { setEdits([]); setNotice('Pending changes discarded.'); })}><Undo2 size={14} />Discard</button><button className="apply-button" disabled={locked} onClick={() => void preview()}><ShieldCheck size={14} />Review changes<kbd>⌘ S</kbd></button></div></div>}
-          {view === 'structure' && details ? <div className="structure-view"><table><thead><tr><th>Column</th><th>Type</th><th>Nullable</th><th>Default</th></tr></thead><tbody>{details.columns.map(column => <tr key={column.name}><td>{column.primaryKey && <KeyRound size={12} className="key-icon" />}{column.name}</td><td><code>{column.dataType}</code></td><td>{column.nullable ? 'Yes' : 'No'}</td><td><code>{column.defaultValue ?? '—'}</code></td></tr>)}</tbody></table><h3>Indexes</h3>{details.indexes.map(index => <div className="index-definition" key={index.name}><strong>{index.name}</strong><code>{index.definition}</code></div>)}</div> : result?.columns.length ? <ResultGrid key={result.id} result={result} edits={edits} onEdit={stage} onSelect={setCell} onCopy={copyCell} finding={finding} onCloseSearch={() => setFinding(false)} disabled={locked} /> : <div className="result-empty">{busy ? <LoaderCircle size={23} className="spin" /> : <Table2 size={25} strokeWidth={1.4} />}<strong>{busy ? 'Running your query…' : result ? 'Statement complete' : 'No query results yet'}</strong><p>{busy ? 'You can cancel a running query at any time.' : result ? `${result.affectedRows} rows affected.` : 'Run a query or choose a table in the sidebar.'}</p>{!busy && !result && <span className="shortcut"><kbd>⌘</kbd><kbd>↵</kbd> to run SQL</span>}</div>}
+          {edits.length > 0 && <div className="pending-bar"><span><i className="pending-dot" /><strong>{edits.length} pending {edits.length === 1 ? 'change' : 'changes'}</strong><small>across {pendingRows} {pendingRows === 1 ? 'row' : 'rows'}</small></span><div><button className="text-button" disabled={applying} onClick={() => setDiscard(() => () => { setEdits([]); setNotice('Pending changes discarded.'); })}><Undo2 size={14} />Discard</button><button className="apply-button" disabled={locked} onClick={() => void saveEdits()}>{direct ? <><CheckCheck size={14} />{applying ? 'Applying…' : 'Apply changes'}</> : <><ShieldCheck size={14} />Review changes</>}<kbd>⌘ S</kbd></button></div></div>}
+          {view === 'structure' && details ? <div className="structure-view"><table><thead><tr><th>Column</th><th>Type</th><th>Nullable</th><th>Default</th></tr></thead><tbody>{details.columns.map(column => <tr key={column.name}><td>{column.primaryKey && <KeyRound size={12} className="key-icon" />}{column.name}</td><td><code>{column.dataType}</code></td><td>{column.nullable ? 'Yes' : 'No'}</td><td><code>{column.defaultValue ?? '—'}</code></td></tr>)}</tbody></table><h3>Indexes</h3>{details.indexes.map(index => <div className="index-definition" key={index.name}><strong>{index.name}</strong><code>{index.definition}</code></div>)}</div> : result?.columns.length ? <ResultGrid key={result.id} result={result} edits={edits} onEdit={stage} onSelect={setCell} onCopy={copyCell} finding={finding} onCloseSearch={() => setFinding(false)} disabled={locked} /> : <div className="result-empty">{busy ? <LoaderCircle size={23} className="spin" /> : <Table2 size={25} strokeWidth={1.4} />}<strong>{busy ? 'Running your query…' : result ? 'Statement complete' : 'No query results yet'}</strong><p>{busy ? 'You can cancel a running query at any time.' : result ? `${result.affectedRows} ${result.affectedRows === 1 ? 'row' : 'rows'} affected.` : 'Run a query or choose a table in the sidebar.'}</p>{!busy && !result && <span className="shortcut"><kbd>⌘</kbd><kbd>↵</kbd> to run SQL</span>}</div>}
           {result && <div className="result-footer"><span>{result.readOnlyReason ? <><LockKeyhole size={11} />{result.readOnlyReason}</> : <><span className="editable-dot" />Double-click a cell to edit · Enter to stage · Esc to cancel</>}</span><span>{demo ? '' : `${result.elapsedMs.toLocaleString()} ms`}</span></div>}</section>
         </>}
       </main>
@@ -554,11 +562,14 @@ export default function App() {
         <button className="danger-button" onClick={quit}>Discard and close</button>
       </div>
     </Dialog>}
-    {closing && <Dialog title="Close this draft?" onClose={() => setClosing(null)}>
-      <p className="dialog-copy">Closing <strong>{closing.name}</strong> will discard the SQL you typed. Drafts are kept in memory while the tab is open.</p>
+    {closing && <Dialog title={closing.tabs.length === 1 ? `Close ${closing.tabs[0].name}?` : `Close ${closing.tabs.length} tabs?`} onClose={() => setClosing(null)}>
+      <p className="dialog-copy">Closing {closing.tabs.length === 1 ? 'this tab' : 'these tabs'} will discard {[
+        closing.drafts && `${closing.drafts} SQL ${closing.drafts === 1 ? 'draft' : 'drafts'}`,
+        closing.edits && `${closing.edits} pending cell ${closing.edits === 1 ? 'edit' : 'edits'}`,
+      ].filter(Boolean).join(' and ')}.</p>
       <div className="dialog-footer">
         <button className="secondary-button" onClick={() => setClosing(null)}>Keep editing</button>
-        <button className="danger-button" onClick={() => closeTabs([closing])}>Close tab</button>
+        <button className="danger-button" onClick={() => closeTabs(closing.tabs)}>Discard and close</button>
       </div>
     </Dialog>}
     {plan && active && <Dialog title={blocked ? 'Read-only connection' : plan.writes ? 'Review SQL before running' : 'Run multiple statements?'} wide onClose={() => setPlan(null)}>
@@ -597,9 +608,10 @@ export default function App() {
         <p><kbd>⌘ F in results</kbd><span>Filter the loaded rows</span></p>
         <p><kbd>⌘ C</kbd><span>Copy a selected cell</span></p>
         <p><kbd>Double-click / Enter</kbd><span>Edit a cell, then press Enter to stage</span></p>
-        <p><kbd>⌘ S</kbd><span>Review pending changes</span></p>
+        <p><kbd>⌘ S</kbd><span>{direct ? 'Apply pending changes immediately' : 'Review pending changes'}</span></p>
+        <p><kbd>Right-click a tab</kbd><span>Close this tab, others, tabs on either side or all tabs</span></p>
         <p><kbd>Esc</kbd><span>Cancel an edit or close a dialog</span></p><hr />
-        <p>New connections start read-only. For stronger protection, use a PostgreSQL role with read-only privileges. Review the destination before allowing writes.</p>
+        <p>New connections start read-only. Click the access badge next to the database name to change modes. In Direct writes mode, SQL and staged edits need no confirmation.</p>
         <p>Statements outside explicit transactions commit separately. Stopping a script keeps earlier commits. The last result is shown, limited to 1,000 rows or 8 MiB.</p>
         <p>To edit a table, include its full primary key. Exports include loaded rows without pending edits. SQL drafts and results stay in memory until you close the app.</p>
         <p>v{appVersion} · PostgreSQL</p>

@@ -138,8 +138,25 @@ mod tests {
             database: "store".into(),
             tls: "verify-full".into(),
             read_only: true,
+            direct_writes: false,
             remember_password: true,
         }
+    }
+
+    #[test]
+    fn direct_writes_are_opt_in_and_survive_reloading() {
+        let mut saved = serde_json::to_value(saved_profile()).unwrap();
+        saved.as_object_mut().unwrap().remove("directWrites");
+        for read_only in [true, false] {
+            saved["readOnly"] = read_only.into();
+            let profile: Profile = serde_json::from_value(saved.clone()).unwrap();
+            assert_eq!(profile.read_only, read_only);
+            assert!(!profile.direct_writes);
+        }
+        saved["directWrites"] = true.into();
+        let direct: Profile = serde_json::from_value(saved.clone()).unwrap();
+        assert!(direct.direct_writes);
+        assert_eq!(serde_json::to_value(direct).unwrap(), saved);
     }
 
     #[test]

@@ -19,6 +19,7 @@ async fn setup() -> (Database, Profile, tokio_postgres::Client) {
         username: "heydb_test".into(),
         tls: "disable".into(),
         read_only: false,
+        direct_writes: false,
         remember_password: false,
     };
     let mut config = tokio_postgres::Config::new();
